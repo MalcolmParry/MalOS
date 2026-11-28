@@ -21,6 +21,7 @@ pub fn main(_: lib.Handle) !void {
     try lib.syscall.x86IoPortsAcquire(ioports.handle, 0x3f8, 8);
 
     const last_entry = try lib.syscall.klogDisableBackend(serial_backend);
+    std.log.info("took over serial backend at entry {}", .{last_entry});
 
     while (true) {
         var read_buffer: [abi.syscall.max_klog_entry]u8 align(@alignOf(abi.syscall.KLogEntry)) = undefined;

@@ -18,123 +18,21 @@ comptime {
 }
 
 pub fn main(initrd: Handle) !void {
-    const ioports = (lib.getResource(.x86_ioports, 0, 65536) orelse @panic("no ioports resource")).handle;
-
     const initrd_size = try lib.syscall.vmoGetSize(initrd);
+    const initrd_map = try lib.syscall.vmarMap(lib.vmar, 0, initrd, 0, initrd_size, .{});
+
+    const ioports = (lib.getResource(.x86_ioports, 0, 65536) orelse @panic("no ioports resource")).handle;
     try lib.syscall.x86IoPortsAcquire(ioports, 0x1f0, 8);
 
-    {
-        const proc, const vmar = try lib.syscall.processCreate();
-        defer {
-            lib.syscall.handleClose(vmar) catch unreachable;
-            lib.syscall.handleClose(proc) catch unreachable;
-        }
-
-        const initrd_map_ptr = try lib.syscall.vmarMap(lib.vmar, 0, initrd, 0, initrd_size, .{});
-        const initrd_map = initrd_map_ptr[0..initrd_size];
-
-        const elf = (try shared.ustar.lookup(initrd_map, "serial")) orelse @panic("cant find serial driver");
-        var reader: std.Io.Reader = .fixed(elf);
-
-        const header = try std.elf.Header.read(&reader);
-        if (!header.is_64) return error.NotSupported;
-        if (header.machine != .X86_64) return error.NotSupported;
-        if (header.type != .EXEC) return error.NotSupported;
-
-        const min_load_addr = 4096;
-        const page_size = 4096;
-        for (0..header.phnum) |i| {
-            reader.seek = header.phoff + i * header.phentsize;
-            const ph = try reader.takeStruct(std.elf.Elf64.Phdr, header.endian);
-            if (ph.type != .LOAD) continue;
-            if (ph.filesz > ph.memsz) return error.BadElf;
-            if (ph.memsz == 0) continue;
-            if (ph.vaddr < min_load_addr) return error.NotSupported;
-            if (ph.flags.W and ph.flags.X) return error.NotSupported;
-
-            const first_page = ph.vaddr / page_size;
-            const offset_from_page = ph.vaddr % page_size;
-
-            const vmo = try lib.syscall.vmoCreate(ph.memsz + offset_from_page);
-            defer lib.syscall.handleClose(vmo) catch unreachable;
-
-            try lib.syscall.vmoWrite(vmo, offset_from_page, elf[ph.offset..][0..ph.filesz]);
-
-            _ = try lib.syscall.vmarMap(vmar, first_page * page_size, vmo, 0, ph.memsz + offset_from_page, .{
-                .placement = .fixed,
-                .perm = if (ph.flags.W) .rw else if (ph.flags.X) .rx else .ro,
-            });
-        }
-
-        const stack_size = 32 * 1024;
-        const stack_vmo = try lib.syscall.vmoCreate(stack_size);
-        defer lib.syscall.handleClose(stack_vmo) catch unreachable;
-        const stack = try lib.syscall.vmarMap(vmar, 0, stack_vmo, 0, stack_size, .{ .perm = .rw });
-
-        const args_vmo = try lib.syscall.vmoCreate(16 * 1024);
-        defer lib.syscall.handleClose(args_vmo) catch unreachable;
-
-        const limited_ioports = try lib.syscall.resourceClone(ioports, 0x3f8, 8);
-        errdefer lib.syscall.handleClose(limited_ioports) catch {};
-
-        var child_handles: [5]Handle = undefined;
-        try lib.syscall.processTransferHandles(
-            proc,
-            &.{
-                .{
-                    .op = .duplicate,
-                    .handle = args_vmo,
-                    .rights = .basic_ro,
-                },
-                .{
-                    .op = .duplicate,
-                    .handle = vmar,
-                    .rights = .basic_rwx,
-                },
-                .{
-                    .op = .duplicate,
-                    .handle = lib.klog,
-                    .rights = .basic_rw,
-                },
-                .{
-                    .op = .transfer,
-                    .handle = (lib.getResource(.klog_backend_serial, 0, 0) orelse @panic("no klog serial backend resource")).handle,
-                    .rights = .basic,
-                },
-                .{
-                    .op = .transfer,
-                    .handle = limited_ioports,
-                    .rights = .basic,
-                },
-            },
-            &child_handles,
-        );
-
-        const resource_offset = std.mem.Alignment.of(abi.proc_args.Resource).forward(@sizeOf(abi.proc_args.Header));
-        const resources: [2]abi.proc_args.Resource = .{
-            .{ .kind = .klog_backend_serial, .handle = child_handles[3], .base = 0, .len = 0 },
-            .{ .kind = .x86_ioports, .handle = child_handles[4], .base = 0x3f8, .len = 8 },
-        };
-
-        const args_header: abi.proc_args.Header = .{
-            .vmar = child_handles[1],
-            .klog = child_handles[2],
-            .initrd = .invalid,
-            .resource_offset = @intCast(resource_offset),
-            .resource_count = resources.len,
-        };
-
-        try lib.syscall.vmoWrite(args_vmo, 0, std.mem.asBytes(&args_header));
-        try lib.syscall.vmoWrite(args_vmo, resource_offset, std.mem.asBytes(&resources));
-
-        const thread = try lib.syscall.threadCreate(proc);
-        defer lib.syscall.handleClose(thread) catch unreachable;
-        try lib.syscall.threadStart(thread, &.{
-            .ip = header.entry,
-            .sp = @intFromPtr(stack.ptr) + stack.len - 8,
-            .args = .{ @backingInt(child_handles[0]), 0, 0, 0, 0, 0 },
-        });
-    }
+    const spawn_result = try lib.spawn(.{
+        .elf = (try shared.ustar.lookup(initrd_map, "serial")) orelse @panic("cant find serial driver"),
+        .resources = &.{
+            .{ .kind = .klog_backend_serial },
+            .{ .kind = .x86_ioports, .base = 0x3f8, .len = 8 },
+        },
+    });
+    lib.syscall.handleClose(spawn_result.proc) catch unreachable;
+    lib.syscall.handleClose(spawn_result.vmar) catch unreachable;
 
     {
         const h0, const h1 = try lib.syscall.channelCreatePair();

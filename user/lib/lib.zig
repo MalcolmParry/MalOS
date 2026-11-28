@@ -3,6 +3,8 @@ pub const abi = @import("abi");
 pub const Handle = abi.syscall.Handle;
 
 pub const syscall = @import("syscall.zig");
+pub const loadElf = @import("spawn.zig").loadElf;
+pub const spawn = @import("spawn.zig").spawn;
 
 pub var resources: []const abi.proc_args.Resource = &.{};
 pub var klog: Handle = .invalid;
