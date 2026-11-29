@@ -568,6 +568,8 @@ fn processTransferHandles(args: [7]usize) abi.ProcessTransferHandlesError![3]usi
     defer other_obj.release();
     const other = other_obj.get(Process) orelse return error.BadHandleKind;
 
+    if (proc == other) return error.BadArg;
+
     const transfer_count = args[4];
     if (transfer_count > abi.max_process_handle_transfers) return error.TooBig;
     const user_handle_transfers = @as([*]allowzero align(1) const abi.HandleTransfer, @ptrFromInt(args[2]))[0..transfer_count];
@@ -577,59 +579,103 @@ fn processTransferHandles(args: [7]usize) abi.ProcessTransferHandlesError![3]usi
 
     for (handle_transfers) |transfer| if (!transfer.isValid()) return error.BadArg;
 
+    const lower_proc = if (@intFromPtr(proc) < @intFromPtr(other)) proc else other;
+    const upper_proc = if (@intFromPtr(proc) > @intFromPtr(other)) proc else other;
+
+    arch.interrupt.assertDisabled();
+    lower_proc.lock.lockNoPreserveInt();
+    upper_proc.lock.lockNoPreserveInt();
+    if (other.state != .initial) {
+        upper_proc.lock.unlockNoPreserveInt();
+        lower_proc.lock.unlockNoPreserveInt();
+        return error.BadState;
+    }
+
+    lower_proc.handle_table.lock.lockNoPreserveInt();
+    upper_proc.handle_table.lock.lockNoPreserveInt();
+    proc.lock.unlockNoPreserveInt();
+
+    const my_table = proc.handle_table;
+    const other_table = other.handle_table;
+
     var desc_buffer: [abi.max_process_handle_transfers]HandleTable.Desc = undefined;
     const descs = desc_buffer[0..transfer_count];
+    var invalid_desc_mask: std.bit_set.Static(abi.max_process_handle_transfers) = .empty;
+    var first_error: ?error{ BadHandle, NoRight, BadArg } = null;
 
-    {
-        const handle_table = proc.handle_table;
-        const l = handle_table.lock.lock();
-        defer l.unlock();
+    fill_desc_loop: for (handle_transfers, descs, 0..) |transfer, *desc, i| {
+        desc.* = my_table.getLocked(transfer.handle) orelse {
+            invalid_desc_mask.set(i);
+            first_error = first_error orelse error.BadHandle;
+            continue;
+        };
 
-        for (handle_transfers, descs, 0..) |transfer, *desc, i| {
-            desc.* = proc.handle_table.getLocked(transfer.handle) orelse return error.BadHandle;
-            for (0..i) |k| if (transfer.handle == handle_transfers[k].handle) return error.BadArg;
+        for (0..i) |k| if (!invalid_desc_mask.isSet(k) and transfer.handle == handle_transfers[k].handle) {
+            invalid_desc_mask.set(i);
+            first_error = first_error orelse error.BadArg;
+            continue :fill_desc_loop;
+        };
 
-            if (!desc.rights.transfer or (transfer.op == .duplicate and !desc.rights.duplicate)) return error.NoRight;
-            if (!transfer.rights.same) {
-                if (!desc.rights.hasAll(transfer.rights)) return error.NoRight;
-                desc.rights = transfer.rights;
-            }
+        if (!desc.rights.transfer or (transfer.op == .duplicate and !desc.rights.duplicate)) {
+            first_error = first_error orelse error.NoRight;
+            continue;
         }
 
-        for (handle_transfers, descs) |transfer, desc| {
-            switch (transfer.op) {
-                .transfer => _ = handle_table.fetchRemoveLocked(transfer.handle).?,
-                .duplicate => desc.obj.acquire(),
-                _ => unreachable,
+        if (!transfer.rights.same) {
+            if (!desc.rights.hasAll(transfer.rights)) {
+                first_error = first_error orelse error.NoRight;
+                continue;
             }
+
+            desc.rights = transfer.rights;
         }
+    }
+
+    for (handle_transfers, descs, 0..) |transfer, desc, i| {
+        if (invalid_desc_mask.isSet(i)) continue;
+        switch (transfer.op) {
+            .transfer => std.debug.assert(my_table.fetchRemoveLocked(transfer.handle) != null),
+            .duplicate => desc.obj.acquire(),
+            _ => unreachable,
+        }
+    }
+
+    if (first_error) |err| {
+        upper_proc.handle_table.lock.unlockNoPreserveInt();
+        lower_proc.handle_table.lock.unlockNoPreserveInt();
+        other.lock.unlockNoPreserveInt();
+
+        for (descs, 0..) |desc, i| {
+            if (invalid_desc_mask.isSet(i)) continue;
+            desc.obj.release();
+        }
+
+        return err;
     }
 
     const user_out_handles = @as([*]allowzero align(1) abi.Handle, @ptrFromInt(args[3]))[0..transfer_count];
     var out_handle_buffer: [abi.max_process_handle_transfers]abi.Handle = undefined;
     const out_handles = out_handle_buffer[0..transfer_count];
 
-    {
-        errdefer for (descs) |desc| desc.obj.release();
+    for (descs, out_handles, 0..) |desc, *out, i| {
+        out.* = other_table.putLocked(desc) catch |err| {
+            for (out_handles[0..i]) |x| std.debug.assert(other_table.fetchRemoveLocked(x) != null);
+            upper_proc.handle_table.lock.unlockNoPreserveInt();
+            lower_proc.handle_table.lock.unlockNoPreserveInt();
+            other.lock.unlockNoPreserveInt();
 
-        const handle_table = other.handle_table;
-        const l = other.lock.lock();
-        defer l.unlock();
-        if (other.state != .initial) return error.BadState;
+            for (descs, 0..) |x, k| {
+                if (k == i) continue;
+                x.obj.release();
+            }
 
-        handle_table.lock.lockNoPreserveInt();
-        defer handle_table.lock.unlockNoPreserveInt();
-
-        var filled: usize = 0;
-        errdefer for (out_handles[0..filled]) |x| {
-            _ = handle_table.fetchRemoveLocked(x).?;
+            return err;
         };
-
-        for (descs, out_handles) |desc, *out| {
-            out.* = try handle_table.putLocked(desc);
-            filled += 1;
-        }
     }
+
+    upper_proc.handle_table.lock.unlockNoPreserveInt();
+    lower_proc.handle_table.lock.unlockNoPreserveInt();
+    other.lock.unlockNoPreserveInt();
 
     if (!arch.copyToUser(std.mem.sliceAsBytes(user_out_handles), std.mem.sliceAsBytes(out_handles))) return error.Fault;
     return @splat(0);
