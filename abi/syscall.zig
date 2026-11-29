@@ -135,10 +135,23 @@ pub const Rights = packed struct(u32) {
     }
 };
 
+pub const ObjectKind = enum(u8) {
+    channel,
+    socket,
+    klog,
+    process,
+    thread,
+    vmo,
+    vmar,
+    resource,
+    _,
+};
+
 pub const HandleTransfer = extern struct {
-    op: Op,
     handle: Handle,
     rights: Rights,
+    op: Op,
+    reserved: [3]u8 = @splat(0),
 
     pub const Op = enum(u8) {
         transfer,
@@ -147,6 +160,7 @@ pub const HandleTransfer = extern struct {
     };
 
     pub fn isValid(transfer: HandleTransfer) bool {
+        if (!std.mem.allEqual(u8, &transfer.reserved, 0)) return false;
         if (!transfer.rights.isValid()) return false;
         switch (transfer.op) {
             _ => return false,
@@ -155,6 +169,13 @@ pub const HandleTransfer = extern struct {
 
         return true;
     }
+};
+
+pub const HandleReceive = extern struct {
+    handle: Handle,
+    rights: Rights,
+    kind: ObjectKind,
+    reserved: [3]u8 = @splat(0),
 };
 
 pub const VmarMapOpts = packed struct {

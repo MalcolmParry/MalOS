@@ -1,4 +1,5 @@
 const std = @import("std");
+const abi = @import("abi");
 const Channel = @import("Channel.zig");
 const Socket = @import("Socket.zig");
 const KLog = @import("KLog.zig");
@@ -36,6 +37,19 @@ pub const Kind = enum {
             Vmar => .vmar,
             Resource => .resource,
             else => @compileError("bad type"),
+        };
+    }
+
+    pub fn toAbi(kind: Kind) abi.syscall.ObjectKind {
+        return switch (kind) {
+            .channel => .channel,
+            .socket => .socket,
+            .klog => .klog,
+            .process => .process,
+            .thread => .thread,
+            .vmo => .vmo,
+            .vmar => .vmar,
+            .resource => .resource,
         };
     }
 };

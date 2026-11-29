@@ -344,44 +344,40 @@ fn channelReceive(args: [7]usize) abi.ChannelReceiveError![3]usize {
     defer obj.release();
     const channel = obj.get(Channel) orelse return error.BadHandleKind;
 
-    var handle_buffer: [abi.max_channel_msg_handles]abi.Handle = undefined;
     // TODO: return byte and handle count on error.TooBig
-    // TODO: put the message back if there was an error
     const msg = try channel.receive(args[3], args[5]) orelse return error.IsEmpty;
     defer msg.destroyNoReleaseHandles();
+
+    var handle_buffer: [abi.max_channel_msg_handles]abi.HandleReceive = undefined;
     const handles = handle_buffer[0..msg.desc_count];
 
     const table = HandleTable.getCurrent();
-    {
-        const l = table.lock.lock();
-        defer l.unlock();
+    const l = table.lock.lock();
 
-        var handles_filled: usize = 0;
-        errdefer {
-            for (handles[0..handles_filled]) |h| std.debug.assert(table.fetchRemoveLocked(h) != null);
-            for (msg.descs[0..msg.desc_count]) |d| d.obj.release();
-        }
+    for (msg.descs[0..msg.desc_count], handles, 0..) |desc, *h, i| {
+        const handle = table.putLocked(desc) catch |err| {
+            for (handles[0..i]) |x| std.debug.assert(table.fetchRemoveLocked(x.handle) != null);
+            l.unlock();
+            for (msg.descs[0..msg.desc_count], 0..) |d, k| {
+                if (i == k) continue;
+                d.obj.release();
+            }
+            return err;
+        };
 
-        for (msg.descs[0..msg.desc_count], handles) |desc, *h| {
-            h.* = try table.putLocked(desc);
-            handles_filled += 1;
-        }
+        h.* = .{
+            .handle = handle,
+            .rights = desc.rights,
+            .kind = desc.obj.kind.toAbi(),
+        };
     }
 
-    errdefer {
-        const l = table.lock.lock();
-        defer l.unlock();
+    l.unlock();
 
-        for (handles) |h| {
-            const desc = table.fetchRemoveLocked(h) orelse continue;
-            desc.obj.release();
-        }
-    }
+    const user_handles = @as([*]allowzero align(1) abi.HandleReceive, @ptrFromInt(args[4]))[0..msg.desc_count];
+    if (!arch.copyToUser(std.mem.sliceAsBytes(user_handles), std.mem.sliceAsBytes(handles))) return error.Fault;
 
     const user_bytes = @as([*]allowzero u8, @ptrFromInt(args[2]))[0..msg.data_size];
-    const user_handles = @as([*]allowzero align(1) abi.Handle, @ptrFromInt(args[4]))[0..msg.desc_count];
-
-    if (!arch.copyToUser(std.mem.sliceAsBytes(user_handles), std.mem.sliceAsBytes(handles))) return error.Fault;
     for (msg.data_pages[0..@divCeil(msg.data_size, mem.page_size)], 0..) |index, i| {
         const remaining = user_bytes[i * mem.page_size ..];
         const buffer = remaining[0..@min(remaining.len, mem.page_size)];

@@ -69,7 +69,7 @@ pub fn channelSend(channel: abi.Handle, bytes: []const u8, handle_transfers: []c
     };
 }
 
-pub fn channelReceive(channel: abi.Handle, bytes: []u8, handles: []abi.Handle) !struct { usize, usize } {
+pub fn channelReceive(channel: abi.Handle, bytes: []u8, handles: []abi.HandleReceive) !struct { usize, usize } {
     const result = syscall(.{
         @backingInt(abi.Syscall.channel_receive),
         @backingInt(channel),
