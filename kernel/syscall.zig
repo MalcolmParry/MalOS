@@ -235,23 +235,92 @@ fn channelSend(args: [7]usize) abi.ChannelSendError![3]usize {
     const channel = obj.get(Channel) orelse return error.BadHandleKind;
 
     const data_size = args[3];
-    const handle_count = args[5];
+    const transfer_count = args[5];
     if (data_size > abi.max_channel_msg_bytes) return error.TooBig;
-    if (handle_count > abi.max_channel_msg_handles) return error.TooBig;
+    if (transfer_count > abi.max_channel_msg_handles) return error.TooBig;
     const data_page_count = @divCeil(data_size, mem.page_size);
 
     const user_data = @as([*]allowzero const u8, @ptrFromInt(args[2]))[0..data_size];
-    const user_handles = @as([*]allowzero align(1) const abi.Handle, @ptrFromInt(args[4]))[0..handle_count];
+    const user_transfers = @as([*]allowzero align(1) const abi.HandleTransfer, @ptrFromInt(args[4]))[0..transfer_count];
+
+    var transfer_buffer: [abi.max_channel_msg_handles]abi.HandleTransfer = undefined;
+    const transfers = transfer_buffer[0..transfer_count];
+    if (!arch.copyFromUser(std.mem.sliceAsBytes(transfers), std.mem.sliceAsBytes(user_transfers))) return error.Fault;
+    for (transfers) |transfer| if (!transfer.isValid()) return error.BadArg;
+
+    var desc_buffer: [abi.max_channel_msg_handles]HandleTable.Desc = undefined;
+    const descs = desc_buffer[0..transfer_count];
+
+    const table = HandleTable.getCurrent();
+    const l = table.lock.lock();
+
+    var invalid_desc_mask: std.bit_set.Static(abi.max_channel_msg_handles) = .empty;
+    var first_error: ?error{ BadHandle, NoRight, BadArg } = null;
+
+    fill_desc_loop: for (transfers, descs, 0..) |transfer, *desc, i| {
+        desc.* = table.getLocked(transfer.handle) orelse {
+            invalid_desc_mask.set(i);
+            first_error = first_error orelse error.BadHandle;
+            continue;
+        };
+
+        for (0..i) |k| if (!invalid_desc_mask.isSet(k) and transfer.handle == transfers[k].handle) {
+            invalid_desc_mask.set(i);
+            first_error = first_error orelse error.BadArg;
+            continue :fill_desc_loop;
+        };
+
+        if (!desc.rights.transfer or (transfer.op == .duplicate and !desc.rights.duplicate)) {
+            first_error = first_error orelse error.NoRight;
+            continue;
+        }
+
+        if (desc.obj.get(Channel)) |c| if (c.getPair() == channel.getPair()) {
+            first_error = first_error orelse error.BadArg;
+            continue;
+        };
+
+        if (!transfer.rights.same) {
+            if (!desc.rights.hasAll(transfer.rights)) {
+                first_error = first_error orelse error.NoRight;
+                continue;
+            }
+
+            desc.rights = transfer.rights;
+        }
+    }
+
+    for (transfers, descs, 0..) |transfer, desc, i| {
+        if (invalid_desc_mask.isSet(i)) continue;
+        switch (transfer.op) {
+            .transfer => std.debug.assert(table.fetchRemoveLocked(transfer.handle) != null),
+            .duplicate => desc.obj.acquire(),
+            _ => unreachable,
+        }
+    }
+
+    l.unlock();
+    if (first_error) |err| {
+        for (descs, 0..) |desc, i| {
+            if (invalid_desc_mask.isSet(i)) continue;
+            desc.obj.release();
+        }
+
+        return err;
+    }
+
+    errdefer for (descs) |desc| desc.obj.release();
 
     const msg = try gpa.create(Channel.Message);
     errdefer gpa.destroy(msg);
     msg.* = .{
         .next = null,
         .data_size = @intCast(data_size),
-        .desc_count = @intCast(handle_count),
+        .desc_count = @intCast(transfer_count),
         .data_pages = undefined,
         .descs = undefined,
     };
+    @memcpy(msg.descs[0..transfer_count], descs);
 
     var data_pages_allocated: usize = 0;
     errdefer for (msg.data_pages[0..data_pages_allocated]) |index| pmm.freePage(index);
@@ -266,27 +335,7 @@ fn channelSend(args: [7]usize) abi.ChannelSendError![3]usize {
         if (!arch.copyFromUser(index.toDirectMap().bytes[0..to_send.len], to_send)) return error.Fault;
     }
 
-    var handle_buffer: [abi.max_channel_msg_handles]abi.Handle = undefined;
-    const handles = handle_buffer[0..handle_count];
-    if (!arch.copyFromUser(std.mem.sliceAsBytes(handles), std.mem.sliceAsBytes(user_handles))) return error.Fault;
-
-    const descs = msg.descs[0..handle_count];
-    const table = HandleTable.getCurrent();
-    const l = table.lock.lock();
-    defer l.unlock();
-
-    for (handles, descs, 0..) |h, *desc, i| {
-        for (handles[0..i]) |prev| if (prev == h) return error.BadArg;
-        desc.* = table.getLocked(h) orelse return error.BadHandle;
-
-        if (!desc.rights.transfer) return error.NoRight;
-        if (desc.obj.get(Channel)) |c| {
-            if (c.getPair() == channel.getPair()) return error.BadArg;
-        }
-    }
-
     try channel.send(msg);
-    for (handles) |h| std.debug.assert(table.fetchRemoveLocked(h) != null);
     return @splat(0);
 }
 

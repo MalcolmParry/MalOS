@@ -46,14 +46,14 @@ pub fn channelCreatePair() !struct { abi.Handle, abi.Handle } {
     };
 }
 
-pub fn channelSend(channel: abi.Handle, bytes: []const u8, handles: []const abi.Handle) !void {
+pub fn channelSend(channel: abi.Handle, bytes: []const u8, handle_transfers: []const abi.HandleTransfer) !void {
     const result = syscall(.{
         @backingInt(abi.Syscall.channel_send),
         @backingInt(channel),
         @intFromPtr(bytes.ptr),
         bytes.len,
-        @intFromPtr(handles.ptr),
-        handles.len,
+        @intFromPtr(handle_transfers.ptr),
+        handle_transfers.len,
     });
 
     return switch (try readStatus(result[0])) {
