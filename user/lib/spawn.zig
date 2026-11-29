@@ -120,7 +120,6 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
                 .{ res.handle, false }
             else
                 .{ try lib.syscall.resourceClone(res.handle, desc.base, desc.len), true };
-            // TODO: fix leak
 
             transfer.* = .{
                 .handle = handle,

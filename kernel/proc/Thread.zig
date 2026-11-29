@@ -154,15 +154,12 @@ pub fn exitCurrent() noreturn {
     assert(thread.state == .running);
     if (thread.proc) |proc| {
         thread.proc = null;
+        _ = proc.running_cpu_mask.unset(pc.id, .monotonic);
         l.unlock();
         proc.unlinkLiveThread(thread);
         proc.obj.release();
         _ = scheduler.lock.lock();
         pc = PerCpu.get();
-    }
-
-    if (thread.proc) |proc| {
-        _ = proc.running_cpu_mask.unset(pc.id, .monotonic);
     }
 
     if (pc.thread.last_stack) |last| stack_alloc.free(last);
