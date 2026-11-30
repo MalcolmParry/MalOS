@@ -39,6 +39,7 @@ pub fn create() !*KLog {
         .obj = .{
             .kind = .klog,
             .ref_count = .init(1),
+            .id = Object.allocId(),
             .signals = .{ .writable = true, .readable = readable },
         },
         .cur_id = 0,

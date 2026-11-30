@@ -26,11 +26,14 @@ pub const Pair = struct {
 
     pub fn create() !*Pair {
         const pair = try gpa.create(Pair);
+        const first_id = Object.id_bump.fetchAdd(2, .monotonic);
+
         pair.* = .{
             .end0 = .{
                 .obj = .{
                     .kind = .channel,
                     .ref_count = .init(1),
+                    .id = @fromBackingInt(first_id),
                     .signals = .{ .writable = true },
                 },
                 .lock = .init,
@@ -43,6 +46,7 @@ pub const Pair = struct {
                 .obj = .{
                     .kind = .channel,
                     .ref_count = .init(1),
+                    .id = @fromBackingInt(first_id + 1),
                     .signals = .{ .writable = true },
                 },
                 .lock = .init,

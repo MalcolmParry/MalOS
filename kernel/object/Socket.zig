@@ -28,11 +28,14 @@ pub const Pair = struct {
         errdefer pmm.freePage(buffer1);
 
         const pair = try gpa.create(Pair);
+        const first_id = Object.id_bump.fetchAdd(2, .monotonic);
+
         pair.* = .{
             .end0 = .{
                 .obj = .{
                     .kind = .socket,
                     .ref_count = .init(1),
+                    .id = @fromBackingInt(first_id),
                     .signals = .{ .writable = true },
                 },
                 .lock = .init,
@@ -45,6 +48,7 @@ pub const Pair = struct {
                 .obj = .{
                     .kind = .socket,
                     .ref_count = .init(1),
+                    .id = @fromBackingInt(first_id + 1),
                     .signals = .{ .writable = true },
                 },
                 .lock = .init,

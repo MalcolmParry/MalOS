@@ -33,6 +33,7 @@ pub fn create() !*Vmar {
         .obj = .{
             .kind = .vmar,
             .ref_count = .init(1),
+            .id = Object.allocId(),
             .signals = .{},
         },
         .lock = .init,

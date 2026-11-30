@@ -219,6 +219,11 @@ pub const ObjectKind = enum(u8) {
     _,
 };
 
+pub const ObjectId = enum(u64) {
+    invalid = 0,
+    _,
+};
+
 pub const HandleTransfer = extern struct {
     handle: Handle,
     rights: Rights,

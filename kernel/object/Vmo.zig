@@ -29,6 +29,7 @@ pub fn create(size: usize) !*Vmo {
         .obj = .{
             .kind = .vmo,
             .ref_count = .init(1),
+            .id = Object.allocId(),
             .signals = .{},
         },
         .lock = .init,

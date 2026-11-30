@@ -16,10 +16,16 @@ const Signals = abi.syscall.Signals;
 
 kind: Kind,
 ref_count: std.atomic.Value(u32),
+id: abi.syscall.ObjectId,
 
 signal_lock: Spinlock = .init,
 signals: Signals,
 first_waiter: ?*Waiter = null,
+
+pub var id_bump: std.atomic.Value(u64) align(std.atomic.cache_line) = .init(1);
+pub fn allocId() abi.syscall.ObjectId {
+    return @fromBackingInt(id_bump.fetchAdd(1, .monotonic));
+}
 
 pub const Kind = enum {
     channel,
