@@ -66,6 +66,7 @@ pub fn preempt(state: *align(1) arch.cpu.State) noreturn {
 
 pub fn schedule(next_state: Thread.State) void {
     const l = lock.lock();
+
     if (scheduleLockHeld(next_state)) {
         // arch.cpu.State.saveAndRestore already released the lock
         arch.interrupt.set(l.int_enable);
@@ -78,6 +79,11 @@ pub fn schedule(next_state: Thread.State) void {
 pub fn scheduleLockHeld(next_state: Thread.State) bool {
     const now = arch.time.getBootNsOrdered();
     wakeSleeping(now);
+
+    switch (next_state) {
+        .sleeping => |x| if (x.until_ns < now) return false,
+        else => {},
+    }
 
     const last = Thread.current();
     assert(last.state == .running);
@@ -105,7 +111,25 @@ pub fn wake(thread: *Thread) void {
     const l = lock.lock();
     defer l.unlock();
 
-    assert(thread.state == .blocked);
+    switch (thread.state) {
+        .blocked => {},
+        .sleeping => {
+            if (thread.prev) |prev| {
+                prev.next = thread.next;
+            } else {
+                first_sleeping = thread.next;
+            }
+
+            if (thread.next) |next| {
+                next.prev = thread.prev;
+            }
+
+            thread.prev = null;
+            thread.next = null;
+        },
+        else => return,
+    }
+
     thread.state = .ready;
     linkReady(thread);
     rescheduleFirstIdle();
@@ -145,8 +169,10 @@ pub fn prepareThreadSwitch(now: u64, prev: ?*Thread, next: *Thread) void {
 
 /// assumes lock is held
 pub fn setPreemptionTimer(now: u64, is_idle: bool) void {
+    const default_idle_time = 10 * std.time.ns_per_ms;
+
     if (is_idle) if (first_sleeping) |thread| {
-        arch.time.setTimerNs(thread.state.sleeping.until_ns - now);
+        arch.time.setTimerNs(@min(thread.state.sleeping.until_ns - now, default_idle_time));
         return;
     };
 

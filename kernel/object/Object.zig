@@ -95,6 +95,7 @@ pub fn getAssertKind(obj: *Object, T: type) *T {
 }
 
 pub const Waiter = struct {
+    prev: ?*Waiter,
     next: ?*Waiter,
     expected_signals: abi.syscall.Signals,
     thread: *Thread,
@@ -111,39 +112,84 @@ pub fn updateSignals(obj: *Object, set_mask: Signals, clear_mask: Signals) void 
     const added = new.subtract(original);
     if (added == Signals{}) return;
 
-    var last_link: *?*Waiter = &obj.first_waiter;
-    var maybe_waiter = last_link.*;
-    while (maybe_waiter) |waiter| : (maybe_waiter = last_link.*) {
-        if (waiter.expected_signals.intersect(added) == Signals{}) {
-            last_link = &waiter.next;
-            continue;
+    var maybe_waiter = obj.first_waiter;
+    while (maybe_waiter) |waiter| {
+        maybe_waiter = waiter.next;
+        if (waiter.expected_signals.intersect(added) == Signals{}) continue;
+
+        if (waiter.prev) |prev| {
+            prev.next = waiter.next;
+        } else {
+            obj.first_waiter = waiter.next;
         }
 
-        last_link.* = waiter.next;
+        if (waiter.next) |next| {
+            next.prev = waiter.prev;
+        }
+
+        waiter.prev = null;
+        waiter.next = null;
+
         scheduler.wake(waiter.thread);
     }
 }
 
-pub fn waitForSignals(obj: *Object, expected: Signals) Signals {
+pub fn waitForSignals(obj: *Object, expected: Signals, deadline_ns: u64) struct { bool, Signals } {
     const l = obj.signal_lock.lock();
 
     const first_observed = obj.signals;
     if (first_observed.intersect(expected) != Signals{}) {
         l.unlock();
-        return first_observed;
+        return .{ false, first_observed };
+    }
+
+    if (deadline_ns == 0) {
+        l.unlock();
+        return .{ true, first_observed };
     }
 
     var waiter: Waiter = .{
+        .prev = null,
         .next = obj.first_waiter,
         .expected_signals = expected,
         .thread = Thread.current(),
     };
 
+    if (obj.first_waiter) |next| next.prev = &waiter;
     obj.first_waiter = &waiter;
+
     scheduler.lock.lockNoPreserveInt();
     obj.signal_lock.unlockNoPreserveInt();
-    std.debug.assert(scheduler.scheduleLockHeld(.blocked));
-    if (l.int_enable) arch.interrupt.enable();
 
-    return @atomicLoad(Signals, &obj.signals, .monotonic);
+    const next_state: Thread.State = if (deadline_ns == abi.syscall.deadline_never)
+        .blocked
+    else
+        .{ .sleeping = .{ .until_ns = deadline_ns } };
+
+    const context_switch = scheduler.scheduleLockHeld(next_state);
+    if (!context_switch) scheduler.lock.unlockNoPreserveInt();
+
+    const timeout: bool, const observed: Signals = blk: {
+        obj.signal_lock.lockNoPreserveInt();
+        defer obj.signal_lock.unlockNoPreserveInt();
+
+        const observed = obj.signals;
+        const in_list = obj.first_waiter == &waiter or waiter.prev != null or waiter.next != null;
+        if (!in_list) break :blk .{ false, observed };
+
+        if (waiter.prev) |prev| {
+            prev.next = waiter.next;
+        } else {
+            obj.first_waiter = waiter.next;
+        }
+
+        if (waiter.next) |next| {
+            next.prev = waiter.prev;
+        }
+
+        break :blk .{ true, observed };
+    };
+
+    if (l.int_enable) arch.interrupt.enable();
+    return .{ timeout, observed };
 }

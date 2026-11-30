@@ -1,5 +1,6 @@
 const std = @import("std");
 
+pub const deadline_never = std.math.maxInt(u64);
 pub const max_channel_msg_bytes = 16 * 1024;
 pub const max_channel_msg_handles = 16;
 pub const max_klog_msg = 4 * 1024;
@@ -65,6 +66,7 @@ pub const Status = enum(usize) {
     not_aligned,
     no_gap,
     bad_state,
+    timeout,
 };
 
 pub const Handle = enum(u32) {
@@ -294,7 +296,7 @@ pub const ResourceKind = enum(u8) {
 pub const HandleCloseError = error{BadHandle};
 pub const HandleDuplicateError = error{ BadHandle, OutOfMemory, TooManyHandles, BadArg, NoRight };
 
-pub const ObjectWaitError = error{ BadArg, BadHandle, NoRight };
+pub const ObjectWaitError = error{ BadArg, BadHandle, NoRight, Timeout };
 
 pub const SocketCreatePairError = error{ TooManyHandles, OutOfMemory };
 pub const SocketSendError = error{ BadHandle, BadHandleKind, Fault, PeerClosed, IsFull, NoRight };

@@ -35,6 +35,7 @@ const Error = error{
     NotAligned,
     NoGap,
     BadState,
+    Timeout,
 };
 
 fn errorToStatus(err: Error) abi.Status {
@@ -54,6 +55,7 @@ fn errorToStatus(err: Error) abi.Status {
         Error.NotAligned => .not_aligned,
         Error.NoGap => .no_gap,
         Error.BadState => .bad_state,
+        Error.Timeout => .timeout,
     };
 }
 
@@ -158,11 +160,14 @@ fn handleDuplicate(args: [7]usize) abi.HandleDuplicateError![3]usize {
 
 fn objectWait(args: [7]usize) abi.ObjectWaitError![3]usize {
     const signals: abi.Signals = try .fromUsize(args[2]);
+    const deadline: u64 = args[3];
 
     const obj = try getObj(args[1], .{ .wait = true });
     defer obj.release();
 
-    const observed = obj.waitForSignals(signals);
+    const timeout, const observed = obj.waitForSignals(signals, deadline);
+    if (timeout) return error.Timeout;
+
     return .{ observed.toUsize(), 0, 0 };
 }
 

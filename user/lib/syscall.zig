@@ -32,17 +32,19 @@ pub fn handleDuplicate(handle: abi.Handle, rights: abi.Rights) !abi.Handle {
     };
 }
 
-pub fn objectWait(handle: abi.Handle, expected: abi.Signals) !abi.Signals {
+pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline_ns: u64) !abi.Signals {
     const result = syscall(.{
         @backingInt(abi.Syscall.object_wait),
         @backingInt(handle),
         expected.toUsize(),
+        deadline_ns,
     });
 
     return switch (try readStatus(result[0])) {
         .success => .fromUsizeUnsafe(result[1]),
         .bad_handle => error.BadHandle,
         .no_right => error.NoRight,
+        .timeout => error.Timeout,
         else => unexpected(result[0]),
     };
 }
