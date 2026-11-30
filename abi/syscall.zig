@@ -299,6 +299,7 @@ pub const KLogEntry = extern struct {
     /// null terminated or 8 long
     scope: [max_klog_scope]u8,
     flags: Flags,
+    reserved: [7]u8 = @splat(0),
 
     pub const Flags = packed struct(u8) {
         level: Level,
