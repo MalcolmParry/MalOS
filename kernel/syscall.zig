@@ -94,7 +94,8 @@ pub fn handler(args: [7]usize) [4]usize {
         .thread_start => &threadStart,
         .thread_exit => &threadExit,
 
-        .sleep_ns => &sleepNs,
+        .get_boot_ns => &getBootNs,
+        .sleep_until => &sleepUntil,
 
         .resource_clone => &resourceClone,
 
@@ -160,12 +161,12 @@ fn handleDuplicate(args: [7]usize) abi.HandleDuplicateError![3]usize {
 
 fn objectWait(args: [7]usize) abi.ObjectWaitError![3]usize {
     const signals: abi.Signals = try .fromUsize(args[2]);
-    const deadline: u64 = args[3];
+    const deadline: abi.Deadline = @bitCast(args[3]);
 
     const obj = try getObj(args[1], .{ .wait = true });
     defer obj.release();
 
-    const timeout, const observed = obj.waitForSignals(signals, deadline);
+    const timeout, const observed = obj.waitForSignals(signals, deadline.resolve(arch.time.getBootNs()));
     if (timeout) return error.Timeout;
 
     return .{ observed.toUsize(), 0, 0 };
@@ -778,8 +779,20 @@ fn threadExit(_: [7]usize) ![3]usize {
     Thread.exitCurrent();
 }
 
-fn sleepNs(args: [7]usize) ![3]usize {
-    scheduler.sleepNs(args[1]);
+fn getBootNs(_: [7]usize) ![3]usize {
+    return .{ arch.time.getBootNs(), 0, 0 };
+}
+
+fn sleepUntil(args: [7]usize) ![3]usize {
+    const deadline: abi.Deadline = @bitCast(args[1]);
+    const resolved = deadline.resolve(arch.time.getBootNs());
+
+    switch (resolved) {
+        .no_wait => return @splat(0),
+        .never => scheduler.schedule(.blocked),
+        .until_ns => |ns| scheduler.schedule(.{ .sleeping = .{ .until_ns = ns } }),
+    }
+
     return @splat(0);
 }
 

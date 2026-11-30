@@ -81,7 +81,7 @@ pub fn scheduleLockHeld(next_state: Thread.State) bool {
     wakeSleeping(now);
 
     switch (next_state) {
-        .sleeping => |x| if (x.until_ns < now) return false,
+        .sleeping => |x| if (x.until_ns <= now) return false,
         else => {},
     }
 

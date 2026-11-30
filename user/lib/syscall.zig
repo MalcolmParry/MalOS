@@ -32,12 +32,12 @@ pub fn handleDuplicate(handle: abi.Handle, rights: abi.Rights) !abi.Handle {
     };
 }
 
-pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline_ns: u64) !abi.Signals {
+pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline: abi.Deadline) !abi.Signals {
     const result = syscall(.{
         @backingInt(abi.Syscall.object_wait),
         @backingInt(handle),
         expected.toUsize(),
-        deadline_ns,
+        @as(usize, @bitCast(deadline)),
     });
 
     return switch (try readStatus(result[0])) {
@@ -389,10 +389,16 @@ pub fn threadExit() noreturn {
     unreachable;
 }
 
-pub fn sleepNs(ns: u64) void {
+pub fn getBootNs() u64 {
+    const result = syscall(.{@backingInt(abi.Syscall.get_boot_ns)});
+    expectSuccess(result[0]);
+    return result[1];
+}
+
+pub fn sleepUntil(deadline: abi.Deadline) void {
     const result = syscall(.{
-        @backingInt(abi.Syscall.sleep_ns),
-        ns,
+        @backingInt(abi.Syscall.sleep_until),
+        @as(usize, @bitCast(deadline)),
     });
 
     expectSuccess(result[0]);

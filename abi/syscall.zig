@@ -1,6 +1,5 @@
 const std = @import("std");
 
-pub const deadline_never = std.math.maxInt(u64);
 pub const max_channel_msg_bytes = 16 * 1024;
 pub const max_channel_msg_handles = 16;
 pub const max_klog_msg = 4 * 1024;
@@ -40,7 +39,8 @@ pub const Syscall = enum(usize) {
     thread_start,
     thread_exit,
 
-    sleep_ns,
+    get_boot_ns,
+    sleep_until,
 
     resource_clone,
 
@@ -81,6 +81,32 @@ pub const Handle = enum(u32) {
 
     pub fn fromUsizeUnsafe(int: usize) Handle {
         return @fromBackingInt(@intCast(int));
+    }
+};
+
+pub const Deadline = packed struct(u64) {
+    ns: u63,
+    relative: bool = false,
+
+    pub const never: Deadline = .{ .ns = std.math.maxInt(u63) };
+    pub const no_wait: Deadline = .{ .ns = 0 };
+
+    pub const Resolved = union(enum) {
+        no_wait,
+        never,
+        until_ns: u64,
+    };
+
+    pub fn resolve(deadline: Deadline, now: u64) Resolved {
+        const ns = @as(u64, deadline.ns) +| if (deadline.relative) now else 0;
+        if (ns <= now) return .no_wait;
+        if (ns >= std.math.maxInt(u63)) return .never;
+        return .{ .until_ns = ns };
+    }
+
+    pub fn after(ns: u64) Deadline {
+        if (ns > std.math.maxInt(u63)) return .never;
+        return .{ .relative = true, .ns = @intCast(ns) };
     }
 };
 

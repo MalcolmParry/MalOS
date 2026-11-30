@@ -134,7 +134,7 @@ pub fn updateSignals(obj: *Object, set_mask: Signals, clear_mask: Signals) void 
     }
 }
 
-pub fn waitForSignals(obj: *Object, expected: Signals, deadline_ns: u64) struct { bool, Signals } {
+pub fn waitForSignals(obj: *Object, expected: Signals, deadline: abi.syscall.Deadline.Resolved) struct { bool, Signals } {
     const l = obj.signal_lock.lock();
 
     const first_observed = obj.signals;
@@ -143,7 +143,7 @@ pub fn waitForSignals(obj: *Object, expected: Signals, deadline_ns: u64) struct 
         return .{ false, first_observed };
     }
 
-    if (deadline_ns == 0) {
+    if (deadline == .no_wait) {
         l.unlock();
         return .{ true, first_observed };
     }
@@ -161,10 +161,11 @@ pub fn waitForSignals(obj: *Object, expected: Signals, deadline_ns: u64) struct 
     scheduler.lock.lockNoPreserveInt();
     obj.signal_lock.unlockNoPreserveInt();
 
-    const next_state: Thread.State = if (deadline_ns == abi.syscall.deadline_never)
-        .blocked
-    else
-        .{ .sleeping = .{ .until_ns = deadline_ns } };
+    const next_state: Thread.State = switch (deadline) {
+        .never => .blocked,
+        .until_ns => |ns| .{ .sleeping = .{ .until_ns = ns } },
+        .no_wait => unreachable,
+    };
 
     const context_switch = scheduler.scheduleLockHeld(next_state);
     if (!context_switch) scheduler.lock.unlockNoPreserveInt();
