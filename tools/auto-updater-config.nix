@@ -29,9 +29,10 @@ in
     '';
     extraEntries = ''
       menuentry "MalOS" {
-        multiboot2 (hd0,msdos1)/boot/kernel.elf
-        module2 (hd0,msdos1)/boot/initrd.tar initrd
-        module2 (hd0,msdos1)/boot/kernel_src.tar kernel_src_tar
+        search --label malos --set=root
+        multiboot2 /boot/kernel.elf
+        module2 /boot/initrd.tar initrd
+        module2 /boot/kernel_src.tar kernel_src_tar
         set gfxpayload=text
         boot
       }
