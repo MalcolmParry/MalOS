@@ -301,6 +301,9 @@ pub const ThreadStartInfo = extern struct {
 
 pub const KLogEntry = extern struct {
     id: u64,
+    /// invalid for log by kernel
+    pid: ObjectId,
+    uptime_ns: u64,
     /// null terminated or 8 long
     scope: [max_klog_scope]u8,
     flags: Flags,

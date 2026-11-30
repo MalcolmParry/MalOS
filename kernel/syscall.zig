@@ -417,6 +417,7 @@ fn klogWrite(args: [7]usize) abi.KLogWriteError![3]usize {
         .scope = "user",
         .level = level,
         .truncated = args[3] > abi.max_klog_msg,
+        .pid = Thread.current().proc.?.obj.id,
     });
 
     return @splat(0);

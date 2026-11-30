@@ -1,4 +1,6 @@
 const std = @import("std");
+const shared = @import("shared");
+const arch = @import("../arch/arch.zig").current;
 const abi = @import("abi").syscall;
 const gpa = @import("../mem/gpa.zig").allocator;
 const Spinlock = @import("../sync/Spinlock.zig");
@@ -27,6 +29,8 @@ const Entry = struct {
     len: u16,
     scope: [abi.max_klog_scope]u8,
     flags: abi.KLogEntry.Flags,
+    pid: abi.ObjectId,
+    uptime_ns: u64,
 };
 
 pub fn create() !*KLog {
@@ -76,6 +80,7 @@ pub const WriteInfo = struct {
     str: []const u8,
     scope: []const u8,
     level: abi.KLogEntry.Level,
+    pid: abi.ObjectId = .invalid,
     truncated: bool,
 };
 
@@ -113,6 +118,8 @@ pub fn writeLocked(info: WriteInfo) void {
         .start = new_start,
         .len = @intCast(str.len),
         .scope = undefined,
+        .pid = info.pid,
+        .uptime_ns = arch.time.getBootNs(),
         .flags = .{
             .level = info.level,
             .truncated = info.truncated or str.len != info.str.len,
@@ -166,6 +173,8 @@ pub fn read(klog: *KLog, buffer: []u8, header: *abi.KLogEntry) !usize {
         .id = id,
         .scope = entry.scope,
         .flags = entry.flags,
+        .pid = entry.pid,
+        .uptime_ns = entry.uptime_ns,
     };
 
     if (id + 1 >= first_entry + entry_count) {
@@ -277,34 +286,17 @@ fn printEntryAllBackends(entry: Entry) void {
 
 fn printEntry(t: std.Io.Terminal, entry: Entry) !void {
     const scope = std.mem.sliceTo(@as([]const u8, &entry.scope), 0);
-
-    t.setColor(.reset) catch {};
-    t.setColor(switch (entry.flags.level) {
-        .err => .red,
-        .warn => .yellow,
-        .info => .green,
-        .debug => .magenta,
-    }) catch {};
-
-    t.setColor(.bold) catch {};
-    try t.writer.writeAll(@tagName(entry.flags.level));
-    t.setColor(.reset) catch {};
-    t.setColor(.dim) catch {};
-    t.setColor(.bold) catch {};
-    if (scope.len != 0) try t.writer.print("({s})", .{scope});
-    try t.writer.writeAll(": ");
-    t.setColor(.reset) catch {};
-
     const full_upper = entry_data[entry.start % entry_data.len ..];
     const upper = full_upper[0..@min(full_upper.len, entry.len)];
     const lower = entry_data[0 .. entry.len - upper.len];
 
-    try t.writer.writeAll(upper);
-    try t.writer.writeAll(lower);
-    try t.writer.writeAll("\n");
-    if (entry.flags.truncated) {
-        t.setColor(.reset) catch {};
-        t.setColor(.dim) catch {};
-        t.writer.print("(message truncated)\n", .{}) catch {};
-    }
+    try shared.log_format.print(.{
+        .term = t,
+        .uptime_ns = entry.uptime_ns,
+        .scope = scope,
+        .pid = entry.pid,
+        .flags = entry.flags,
+        .msg0 = upper,
+        .msg1 = lower,
+    });
 }

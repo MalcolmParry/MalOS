@@ -44,7 +44,7 @@ pub fn kernelMain() !noreturn {
     }
 
     for (boot_info.available_phys_ranges.items) |range| {
-        std.log.info("Available: {f}\x1b[48G{Bi}", .{ mem.fmtRange(range), range.len * mem.page_size });
+        std.log.info("Available: {f} {Bi}", .{ mem.fmtRange(range), range.len * mem.page_size });
     }
 
     std.log.info("Kernel {f}", .{mem.fmtRange(boot_info.kernel_phys_range)});

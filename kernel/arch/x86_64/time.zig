@@ -9,6 +9,7 @@ const log = std.log.scoped(.time);
 var apic_hz: u64 = undefined;
 var tsc_hz: u64 = undefined;
 var tsc_offset: u64 = undefined;
+var tsc_calibrated: bool = false;
 
 pub fn init() !void {
     tsc_offset = -%arch.cpu.rdtsc();
@@ -60,6 +61,8 @@ fn calibrate() void {
     std.mem.sort(u64, &tsc_readings, {}, std.sort.asc(u64));
     const median_tsc_reading = tsc_readings[tsc_readings.len / 2];
     tsc_hz = @intCast(@as(u128, median_tsc_reading) * fs_per_s / calibrate_fs);
+    tsc_calibrated = true;
+
     log.info("{} tsc ticks in {f}, {} hz", .{ median_tsc_reading, calibrate_duration, tsc_hz });
     log.info("tsc offset: -{}, -{f}", .{ -%tsc_offset, std.Io.Duration{ .nanoseconds = tscTicksToNs(-%tsc_offset) } });
 }
@@ -89,10 +92,12 @@ pub fn setTimerNs(ns: u64) void {
 }
 
 pub fn getBootNs() u64 {
+    if (!tsc_calibrated) return 0;
     return tscTicksToNs(arch.cpu.rdtsc() +% tsc_offset);
 }
 
 pub fn getBootNsOrdered() u64 {
+    if (!tsc_calibrated) return 0;
     return tscTicksToNs(arch.cpu.rdtscOrdered() +% tsc_offset);
 }
 

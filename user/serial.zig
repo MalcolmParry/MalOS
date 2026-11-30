@@ -35,33 +35,15 @@ pub fn main(_: lib.Handle) !void {
         };
 
         if (header.id < last_entry) continue;
-        const scope = std.mem.sliceTo(@as([]const u8, &header.scope), 0);
-        const t: std.Io.Terminal = .{ .writer = &serial_writer, .mode = .escape_codes };
-
-        t.setColor(.reset) catch {};
-        t.setColor(switch (header.flags.level) {
-            .err => .red,
-            .warn => .yellow,
-            .info => .green,
-            .debug => .magenta,
-        }) catch {};
-
-        t.setColor(.bold) catch {};
-        try t.writer.writeAll(@tagName(header.flags.level));
-        t.setColor(.reset) catch {};
-        t.setColor(.dim) catch {};
-        t.setColor(.bold) catch {};
-        if (scope.len != 0) try t.writer.print("({s})", .{scope});
-        try t.writer.writeAll(": ");
-        t.setColor(.reset) catch {};
-
-        try t.writer.writeAll(read_buffer[@sizeOf(abi.syscall.KLogEntry)..][0..len]);
-        try t.writer.writeAll("\n");
-        if (header.flags.truncated) {
-            t.setColor(.reset) catch {};
-            t.setColor(.dim) catch {};
-            t.writer.print("(message truncated)\n", .{}) catch {};
-        }
+        try shared.log_format.print(.{
+            .term = .{ .writer = &serial_writer, .mode = .escape_codes },
+            .uptime_ns = header.uptime_ns,
+            .scope = std.mem.sliceTo(@as([]const u8, &header.scope), 0),
+            .pid = header.pid,
+            .flags = header.flags,
+            .msg0 = read_buffer[@sizeOf(abi.syscall.KLogEntry)..][0..len],
+            .msg1 = &.{},
+        });
     }
 }
 

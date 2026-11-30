@@ -6,3 +6,4 @@ pub const arch = switch (builtin.target.cpu.arch) {
 };
 
 pub const ustar = @import("ustar.zig");
+pub const log_format = @import("log_format.zig");

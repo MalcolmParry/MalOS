@@ -62,6 +62,10 @@ fn addBuildStep(b: *Build, optimize: std.lang.Optimize, target: Build.ResolvedTa
 
     const shared = b.createModule(.{
         .root_source_file = b.path("shared/shared.zig"),
+        .imports = &.{.{
+            .name = "abi",
+            .module = abi,
+        }},
     });
 
     const kernel_compile = b.addObject(.{
