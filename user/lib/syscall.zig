@@ -32,6 +32,21 @@ pub fn handleDuplicate(handle: abi.Handle, rights: abi.Rights) !abi.Handle {
     };
 }
 
+pub fn objectWait(handle: abi.Handle, expected: abi.Signals) !abi.Signals {
+    const result = syscall(.{
+        @backingInt(abi.Syscall.object_wait),
+        @backingInt(handle),
+        expected.toUsize(),
+    });
+
+    return switch (try readStatus(result[0])) {
+        .success => .fromUsizeUnsafe(result[1]),
+        .bad_handle => error.BadHandle,
+        .no_right => error.NoRight,
+        else => unexpected(result[0]),
+    };
+}
+
 pub fn channelCreatePair() !struct { abi.Handle, abi.Handle } {
     const result = syscall(.{@backingInt(abi.Syscall.channel_create_pair)});
 

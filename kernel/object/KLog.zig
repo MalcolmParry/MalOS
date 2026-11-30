@@ -12,12 +12,15 @@ const KLog = @This();
 
 obj: Object,
 cur_id: u64,
+prev_unreadable: ?*KLog,
+next_unreadable: ?*KLog,
 
 var lock: Spinlock = .init;
 var first_entry: u64 = 0;
 var entry_count: u64 = 0;
 var entries: [512]Entry = undefined;
 var entry_data: [16 * 1024]u8 = undefined;
+var first_unreadable: ?*KLog = null;
 
 const Entry = struct {
     start: u64,
@@ -28,17 +31,43 @@ const Entry = struct {
 
 pub fn create() !*KLog {
     const klog = try gpa.create(KLog);
+    const l = lock.lock();
+    defer l.unlock();
+
+    const readable = entry_count > 0;
     klog.* = .{
         .obj = .{
             .kind = .klog,
             .ref_count = .init(1),
+            .signals = .{ .writable = true, .readable = readable },
         },
         .cur_id = 0,
+        .prev_unreadable = null,
+        .next_unreadable = null,
     };
+
+    if (!readable) {
+        if (first_unreadable) |next| next.prev_unreadable = klog;
+        klog.next_unreadable = first_unreadable;
+        first_unreadable = klog;
+    }
+
     return klog;
 }
 
 pub fn destroy(klog: *KLog) void {
+    const l = lock.lock();
+    if (klog.prev_unreadable) |prev| {
+        prev.next_unreadable = klog.next_unreadable;
+    } else if (first_unreadable == klog) {
+        first_unreadable = klog.next_unreadable;
+    }
+
+    if (klog.next_unreadable) |next| {
+        next.prev_unreadable = klog.prev_unreadable;
+    }
+
+    l.unlock();
     gpa.destroy(klog);
 }
 
@@ -102,6 +131,16 @@ pub fn writeLocked(info: WriteInfo) void {
 
     entry_count += 1;
     printEntryAllBackends(entry);
+
+    if (!signal_readable_klogs) return;
+    var maybe_klog = first_unreadable;
+    while (maybe_klog) |klog| : (maybe_klog = klog.next_unreadable) {
+        klog.obj.updateSignals(.{ .readable = true }, .{});
+        klog.prev_unreadable = null;
+        klog.next_unreadable = null;
+    }
+
+    first_unreadable = null;
 }
 
 pub fn read(klog: *KLog, buffer: []u8, header: *abi.KLogEntry) !usize {
@@ -127,6 +166,14 @@ pub fn read(klog: *KLog, buffer: []u8, header: *abi.KLogEntry) !usize {
         .scope = entry.scope,
         .flags = entry.flags,
     };
+
+    if (id + 1 >= first_entry + entry_count) {
+        klog.obj.updateSignals(.{}, .{ .readable = true });
+
+        if (first_unreadable) |next| next.prev_unreadable = klog;
+        klog.next_unreadable = first_unreadable;
+        first_unreadable = klog;
+    }
 
     return entry.len;
 }
@@ -158,6 +205,7 @@ pub fn disableBackend(resource: *Resource) !usize {
 var vga_text_term: Terminal = .{ .tg = &vga_text.tg };
 var vga_text_writer = vga_text_term.writer(&.{});
 
+var signal_readable_klogs: bool = true;
 var serial_available: bool = false;
 var using_serial: bool = false;
 var using_vga_text: bool = false;
@@ -180,6 +228,7 @@ pub fn init() !void {
 pub fn reclaim() void {
     lock.status.store(.unlocked, .monotonic);
     using_serial = serial_available;
+    signal_readable_klogs = false;
 }
 
 pub fn log(

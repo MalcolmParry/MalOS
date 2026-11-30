@@ -12,7 +12,7 @@ len: u64,
 pub fn create(kind: abi.ResourceKind) !*Resource {
     const resource = try gpa.create(Resource);
     resource.* = .{
-        .obj = .{ .kind = .resource, .ref_count = .init(1) },
+        .obj = .{ .kind = .resource, .ref_count = .init(1), .signals = .{} },
         .kind = kind,
         .base = 0,
         .len = 0,

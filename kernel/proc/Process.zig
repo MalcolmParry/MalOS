@@ -41,6 +41,7 @@ pub fn create() !*Process {
         .obj = .{
             .kind = .process,
             .ref_count = .init(1),
+            .signals = .{},
         },
         .handle_table = htable,
         .arch_specific = undefined,

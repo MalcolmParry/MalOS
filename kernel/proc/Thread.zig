@@ -65,6 +65,7 @@ pub fn create(maybe_proc: ?*Process) !*Thread {
         .obj = .{
             .kind = .thread,
             .ref_count = .init(1),
+            .signals = .{},
         },
         .state = .initial,
         .prev = null,

@@ -1,5 +1,8 @@
 const std = @import("std");
+const arch = @import("../arch/arch.zig").current;
 const abi = @import("abi");
+const Spinlock = @import("../sync/Spinlock.zig");
+const scheduler = @import("../proc/scheduler.zig");
 const Channel = @import("Channel.zig");
 const Socket = @import("Socket.zig");
 const KLog = @import("KLog.zig");
@@ -9,9 +12,14 @@ const Process = @import("../proc/Process.zig");
 const Thread = @import("../proc/Thread.zig");
 const Resource = @import("Resource.zig");
 const Object = @This();
+const Signals = abi.syscall.Signals;
 
 kind: Kind,
 ref_count: std.atomic.Value(u32),
+
+signal_lock: Spinlock = .init,
+signals: Signals,
+first_waiter: ?*Waiter = null,
 
 pub const Kind = enum {
     channel,
@@ -84,4 +92,58 @@ pub fn get(obj: *Object, T: type) ?*T {
 pub fn getAssertKind(obj: *Object, T: type) *T {
     std.debug.assert(obj.kind == Kind.fromType(T));
     return @alignCast(@fieldParentPtr("obj", obj));
+}
+
+pub const Waiter = struct {
+    next: ?*Waiter,
+    expected_signals: abi.syscall.Signals,
+    thread: *Thread,
+};
+
+pub fn updateSignals(obj: *Object, set_mask: Signals, clear_mask: Signals) void {
+    const l = obj.signal_lock.lock();
+    defer l.unlock();
+
+    const original = obj.signals;
+    const new = original.subtract(clear_mask).merge(set_mask);
+    obj.signals = new;
+
+    const added = new.subtract(original);
+    if (added == Signals{}) return;
+
+    var last_link: *?*Waiter = &obj.first_waiter;
+    var maybe_waiter = last_link.*;
+    while (maybe_waiter) |waiter| : (maybe_waiter = last_link.*) {
+        if (waiter.expected_signals.intersect(added) == Signals{}) {
+            last_link = &waiter.next;
+            continue;
+        }
+
+        last_link.* = waiter.next;
+        scheduler.wake(waiter.thread);
+    }
+}
+
+pub fn waitForSignals(obj: *Object, expected: Signals) Signals {
+    const l = obj.signal_lock.lock();
+
+    const first_observed = obj.signals;
+    if (first_observed.intersect(expected) != Signals{}) {
+        l.unlock();
+        return first_observed;
+    }
+
+    var waiter: Waiter = .{
+        .next = obj.first_waiter,
+        .expected_signals = expected,
+        .thread = Thread.current(),
+    };
+
+    obj.first_waiter = &waiter;
+    scheduler.lock.lockNoPreserveInt();
+    obj.signal_lock.unlockNoPreserveInt();
+    std.debug.assert(scheduler.scheduleLockHeld(.blocked));
+    if (l.int_enable) arch.interrupt.enable();
+
+    return @atomicLoad(Signals, &obj.signals, .monotonic);
 }

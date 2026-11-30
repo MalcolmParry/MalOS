@@ -64,6 +64,8 @@ pub fn handler(args: [7]usize) [4]usize {
         .handle_close => &handleClose,
         .handle_duplicate => &handleDuplicate,
 
+        .object_wait => &objectWait,
+
         .channel_create_pair => &channelCreatePair,
         .channel_send => &channelSend,
         .channel_receive => &channelReceive,
@@ -154,22 +156,25 @@ fn handleDuplicate(args: [7]usize) abi.HandleDuplicateError![3]usize {
     return .{ @backingInt(new), 0, 0 };
 }
 
-fn socketCreatePair(_: [7]usize) abi.SocketCreatePairError![3]usize {
-    const rights: abi.Rights = .{
-        .duplicate = true,
-        .transfer = true,
-        .read = true,
-        .write = true,
-    };
+fn objectWait(args: [7]usize) abi.ObjectWaitError![3]usize {
+    const signals: abi.Signals = try .fromUsize(args[2]);
 
+    const obj = try getObj(args[1], .{ .wait = true });
+    defer obj.release();
+
+    const observed = obj.waitForSignals(signals);
+    return .{ observed.toUsize(), 0, 0 };
+}
+
+fn socketCreatePair(_: [7]usize) abi.SocketCreatePairError![3]usize {
     const pair = try Socket.Pair.create();
     errdefer {
         pair.end0.obj.release();
         pair.end1.obj.release();
     }
 
-    const d0: HandleTable.Desc = .{ .obj = &pair.end0.obj, .rights = rights };
-    const d1: HandleTable.Desc = .{ .obj = &pair.end1.obj, .rights = rights };
+    const d0: HandleTable.Desc = .{ .obj = &pair.end0.obj, .rights = .basic_rw };
+    const d1: HandleTable.Desc = .{ .obj = &pair.end1.obj, .rights = .basic_rw };
 
     const table = HandleTable.getCurrent();
     const l = table.lock.lock();
@@ -205,6 +210,7 @@ fn socketReceive(args: [7]usize) abi.SocketReceiveError![3]usize {
 fn channelCreatePair(_: [7]usize) abi.ChannelCreatePairError![3]usize {
     const rights: abi.Rights = .{
         .transfer = true,
+        .wait = true,
         .read = true,
         .write = true,
     };
@@ -450,13 +456,7 @@ fn vmoCreate(args: [7]usize) abi.VmoCreateError![3]usize {
 
     const h = try table.putLocked(.{
         .obj = &vmo.obj,
-        .rights = .{
-            .duplicate = true,
-            .transfer = true,
-            .read = true,
-            .write = true,
-            .exec = true,
-        },
+        .rights = .basic_rwx,
     });
 
     return .{ @backingInt(h), 0, 0 };
@@ -587,6 +587,7 @@ fn processCreate(_: [7]usize) abi.ProcessCreateError![3]usize {
         .rights = .{
             .duplicate = true,
             .transfer = true,
+            .wait = true,
             .transfer_to = true,
         },
     });
@@ -595,13 +596,7 @@ fn processCreate(_: [7]usize) abi.ProcessCreateError![3]usize {
     proc.vmar.obj.acquire();
     const vmar_h = try handle_table.putLocked(.{
         .obj = &proc.vmar.obj,
-        .rights = .{
-            .duplicate = true,
-            .transfer = true,
-            .read = true,
-            .write = true,
-            .exec = true,
-        },
+        .rights = .basic_rwx,
     });
 
     return .{ @backingInt(proc_h), @backingInt(vmar_h), 0 };
@@ -744,10 +739,7 @@ fn threadCreate(args: [7]usize) abi.ThreadCreateError![3]usize {
     const h = try handle_table.putLocked(.{
         .obj = &thread.obj,
         // TODO: add rights
-        .rights = .{
-            .duplicate = true,
-            .transfer = true,
-        },
+        .rights = .basic,
     });
 
     return .{ @backingInt(h), 0, 0 };

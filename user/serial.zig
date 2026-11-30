@@ -28,7 +28,7 @@ pub fn main(_: lib.Handle) !void {
         const header: *abi.syscall.KLogEntry = @ptrCast(&read_buffer);
         const len = lib.syscall.klogRead(lib.klog, &read_buffer) catch |err| return switch (err) {
             error.IsEmpty => {
-                lib.syscall.sleepNs(std.time.ns_per_ms);
+                _ = try lib.syscall.objectWait(lib.klog, .{ .readable = true });
                 continue;
             },
             else => |x| x,

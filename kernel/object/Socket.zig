@@ -33,6 +33,7 @@ pub const Pair = struct {
                 .obj = .{
                     .kind = .socket,
                     .ref_count = .init(1),
+                    .signals = .{ .writable = true },
                 },
                 .lock = .init,
                 .end = 0,
@@ -44,6 +45,7 @@ pub const Pair = struct {
                 .obj = .{
                     .kind = .socket,
                     .ref_count = .init(1),
+                    .signals = .{ .writable = true },
                 },
                 .lock = .init,
                 .end = 1,
@@ -73,6 +75,8 @@ pub fn getPeer(sock: *Socket) *Socket {
 }
 
 pub fn destroyEnd(sock: *Socket) void {
+    sock.getPeer().obj.updateSignals(.{ .peer_closed = true }, .{});
+
     const l = sock.lock.lock();
     pmm.freePage(sock.buffer);
     sock.buffer = undefined;
@@ -108,6 +112,11 @@ pub fn sendUser(sock: *Socket, user_data: []allowzero const u8) !usize {
     if (!arch.copyFromUser(buffer[0..rest], user_data[upper.len..])) return error.Fault;
 
     peer.write_offset += to_send;
+    peer.obj.updateSignals(.{ .readable = true }, .{});
+    if (buffer_size == peer.write_offset - peer.read_offset) {
+        sock.obj.updateSignals(.{}, .{ .writable = true });
+    }
+
     return to_send;
 }
 
@@ -131,5 +140,8 @@ pub fn receiveUser(sock: *Socket, user_buffer: []allowzero u8) !usize {
     if (!arch.copyToUser(user_to_read[upper.len..], buffer[0..rest])) return error.Fault;
 
     sock.read_offset += user_to_read.len;
+    sock.getPeer().obj.updateSignals(.{ .writable = true }, .{});
+    if (sock.read_offset == sock.write_offset) sock.obj.updateSignals(.{}, .{ .readable = true });
+
     return user_to_read.len;
 }

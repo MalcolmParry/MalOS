@@ -11,6 +11,8 @@ pub const Syscall = enum(usize) {
     handle_close,
     handle_duplicate,
 
+    object_wait,
+
     channel_create_pair,
     channel_send,
     channel_receive,
@@ -83,12 +85,13 @@ pub const Handle = enum(u32) {
 pub const Rights = packed struct(u32) {
     duplicate: bool = false,
     transfer: bool = false,
+    wait: bool = false,
     read: bool = false,
     write: bool = false,
     exec: bool = false,
     transfer_to: bool = false,
 
-    unused: u25 = 0,
+    unused: u24 = 0,
     same: bool = false,
 
     pub const ro: Rights = .{ .read = true };
@@ -97,7 +100,7 @@ pub const Rights = packed struct(u32) {
     pub const rwx: Rights = .{ .read = true, .write = true, .exec = true };
     pub const wo: Rights = .{ .write = true };
 
-    pub const basic: Rights = .{ .duplicate = true, .transfer = true };
+    pub const basic: Rights = .{ .duplicate = true, .transfer = true, .wait = true };
     pub const basic_ro = basic.merge(ro);
     pub const basic_rw = basic.merge(rw);
     pub const basic_rx = basic.merge(rx);
@@ -131,6 +134,47 @@ pub const Rights = packed struct(u32) {
     }
 
     pub fn hasAll(left: Rights, right: Rights) bool {
+        return left.intersect(right) == right;
+    }
+};
+
+pub const Signals = packed struct(u32) {
+    peer_closed: bool = false,
+    readable: bool = false,
+    writable: bool = false,
+    reserved: u29 = 0,
+
+    const Backing = u32;
+    pub fn fromUsize(int: usize) !Signals {
+        if (int > std.math.maxInt(Backing)) return error.BadArg;
+        return .fromUsizeUnsafe(int);
+    }
+
+    pub fn fromUsizeUnsafe(int: usize) Signals {
+        return @bitCast(@as(Backing, @intCast(int)));
+    }
+
+    pub fn toUsize(signals: Signals) usize {
+        return @as(Backing, @bitCast(signals));
+    }
+
+    pub fn intersect(left: Signals, right: Signals) Signals {
+        return @bitCast(@as(Backing, @bitCast(left)) & @as(Backing, @bitCast(right)));
+    }
+
+    pub fn merge(left: Signals, right: Signals) Signals {
+        return @bitCast(@as(Backing, @bitCast(left)) | @as(Backing, @bitCast(right)));
+    }
+
+    pub fn complement(signals: Signals) Signals {
+        return @bitCast(~@as(Backing, @bitCast(signals)));
+    }
+
+    pub fn subtract(left: Signals, right: Signals) Signals {
+        return left.intersect(right.complement());
+    }
+
+    pub fn contains(left: Signals, right: Signals) bool {
         return left.intersect(right) == right;
     }
 };
@@ -249,6 +293,8 @@ pub const ResourceKind = enum(u8) {
 
 pub const HandleCloseError = error{BadHandle};
 pub const HandleDuplicateError = error{ BadHandle, OutOfMemory, TooManyHandles, BadArg, NoRight };
+
+pub const ObjectWaitError = error{ BadArg, BadHandle, NoRight };
 
 pub const SocketCreatePairError = error{ TooManyHandles, OutOfMemory };
 pub const SocketSendError = error{ BadHandle, BadHandleKind, Fault, PeerClosed, IsFull, NoRight };

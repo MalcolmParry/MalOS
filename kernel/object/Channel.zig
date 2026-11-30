@@ -31,6 +31,7 @@ pub const Pair = struct {
                 .obj = .{
                     .kind = .channel,
                     .ref_count = .init(1),
+                    .signals = .{ .writable = true },
                 },
                 .lock = .init,
                 .end = 0,
@@ -42,6 +43,7 @@ pub const Pair = struct {
                 .obj = .{
                     .kind = .channel,
                     .ref_count = .init(1),
+                    .signals = .{ .writable = true },
                 },
                 .lock = .init,
                 .end = 1,
@@ -92,6 +94,8 @@ pub fn getPeer(channel: *Channel) *Channel {
 }
 
 pub fn destroyEnd(channel: *Channel) void {
+    channel.getPeer().obj.updateSignals(.{ .peer_closed = true }, .{});
+
     const first = blk: {
         const l = channel.lock.lock();
         defer l.unlock();
@@ -107,8 +111,6 @@ pub fn destroyEnd(channel: *Channel) void {
         maybe_msg = msg.next;
         msg.destroy();
     }
-
-    // TODO: wake peers waiters
 
     const pair = channel.getPair();
     const prev = pair.ref_count.fetchSub(1, .acq_rel);
@@ -135,6 +137,8 @@ pub fn send(channel: *Channel, msg: *Message) !void {
 
     msg.next = null;
     peer.last_msg = msg;
+
+    peer.obj.updateSignals(.{ .readable = true }, .{});
 }
 
 pub fn receive(channel: *Channel, byte_limit: usize, desc_limit: usize) error{TooBig}!?*Message {
@@ -147,5 +151,10 @@ pub fn receive(channel: *Channel, byte_limit: usize, desc_limit: usize) error{To
 
     channel.first_msg = msg.next;
     if (msg.next == null) channel.last_msg = null;
+
+    if (channel.first_msg == null) {
+        channel.obj.updateSignals(.{}, .{ .readable = true });
+    }
+
     return msg;
 }
