@@ -145,11 +145,14 @@ pub fn send(channel: *Channel, msg: *Message) !void {
     peer.obj.updateSignals(.{ .readable = true }, .{});
 }
 
-pub fn receive(channel: *Channel, byte_limit: usize, desc_limit: usize) error{TooBig}!?*Message {
+pub fn receive(channel: *Channel, byte_limit: usize, desc_limit: usize, data_size: *usize, desc_count: *usize) error{TooBig}!?*Message {
     const l = channel.lock.lock();
     defer l.unlock();
 
     const msg = channel.first_msg orelse return null;
+    data_size.* = msg.data_size;
+    desc_count.* = msg.desc_count;
+
     if (msg.data_size > byte_limit) return error.TooBig;
     if (msg.desc_count > desc_limit) return error.TooBig;
 

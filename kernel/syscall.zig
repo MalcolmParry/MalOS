@@ -18,7 +18,7 @@ const KLog = @import("object/KLog.zig");
 const Resource = @import("object/Resource.zig");
 const scheduler = @import("proc/scheduler.zig");
 
-const Handler = fn (args: [7]usize) Error![3]usize;
+const Handler = fn (args: [7]usize, result: *[3]usize) Error!void;
 const Error = error{
     OutOfMemory,
     Fault,
@@ -102,8 +102,9 @@ pub fn handler(args: [7]usize) [4]usize {
         .x86_ioports_acquire => if (builtin.target.cpu.arch.isX86()) &x86IoPortsAcquire else &badSyscall,
     };
 
-    const result = inner_handler(args) catch |err| {
-        return .{ @backingInt(errorToStatus(err)), 0, 0, 0 };
+    var result: [3]usize = @splat(0);
+    inner_handler(args, &result) catch |err| {
+        return [1]usize{@backingInt(errorToStatus(err))} ++ result;
     };
 
     return [1]usize{@backingInt(abi.Status.success)} ++ result;
@@ -122,11 +123,11 @@ fn getObj(handle_usize: usize, required_rights: abi.Rights) !*Object {
     return desc.obj;
 }
 
-fn badSyscall(_: [7]usize) ![3]usize {
+fn badSyscall(_: [7]usize, _: *[3]usize) !void {
     return error.BadSyscall;
 }
 
-fn handleClose(args: [7]usize) abi.HandleCloseError![3]usize {
+fn handleClose(args: [7]usize, _: *[3]usize) abi.HandleCloseError!void {
     const handle: abi.Handle = try .fromUsize(args[1]);
 
     const old = blk: {
@@ -138,10 +139,9 @@ fn handleClose(args: [7]usize) abi.HandleCloseError![3]usize {
     };
 
     old.obj.release();
-    return @splat(0);
 }
 
-fn handleDuplicate(args: [7]usize) abi.HandleDuplicateError![3]usize {
+fn handleDuplicate(args: [7]usize, result: *[3]usize) abi.HandleDuplicateError!void {
     const old: abi.Handle = try .fromUsize(args[1]);
     const requested_rights: abi.Rights = try .fromUsize(args[2]);
 
@@ -156,10 +156,10 @@ fn handleDuplicate(args: [7]usize) abi.HandleDuplicateError![3]usize {
 
     const new = try table.putLocked(.{ .obj = old_desc.obj, .rights = rights });
     old_desc.obj.acquire();
-    return .{ @backingInt(new), 0, 0 };
+    result.* = .{ @backingInt(new), 0, 0 };
 }
 
-fn objectWait(args: [7]usize) abi.ObjectWaitError![3]usize {
+fn objectWait(args: [7]usize, result: *[3]usize) abi.ObjectWaitError!void {
     const signals: abi.Signals = try .fromUsize(args[2]);
     const deadline: abi.Deadline = @bitCast(args[3]);
 
@@ -167,12 +167,11 @@ fn objectWait(args: [7]usize) abi.ObjectWaitError![3]usize {
     defer obj.release();
 
     const timeout, const observed = obj.waitForSignals(signals, deadline.resolve(arch.time.getBootNs()));
+    result[0] = observed.toUsize();
     if (timeout) return error.Timeout;
-
-    return .{ observed.toUsize(), 0, 0 };
 }
 
-fn socketCreatePair(_: [7]usize) abi.SocketCreatePairError![3]usize {
+fn socketCreatePair(_: [7]usize, result: *[3]usize) abi.SocketCreatePairError!void {
     const pair = try Socket.Pair.create();
     errdefer {
         pair.end0.obj.release();
@@ -190,30 +189,30 @@ fn socketCreatePair(_: [7]usize) abi.SocketCreatePairError![3]usize {
     errdefer std.debug.assert(table.fetchRemoveLocked(h0) != null);
     const h1 = try table.putLocked(d1);
 
-    return .{ @backingInt(h0), @backingInt(h1), 0 };
+    result.* = .{ @backingInt(h0), @backingInt(h1), 0 };
 }
 
-fn socketSend(args: [7]usize) abi.SocketSendError![3]usize {
+fn socketSend(args: [7]usize, result: *[3]usize) abi.SocketSendError!void {
     const obj = try getObj(args[1], .{ .write = true });
     defer obj.release();
     const sock = obj.get(Socket) orelse return error.BadHandleKind;
 
     const user_data = @as([*]allowzero const u8, @ptrFromInt(args[2]))[0..args[3]];
     const sent = try sock.sendUser(user_data);
-    return .{ sent, 0, 0 };
+    result.* = .{ sent, 0, 0 };
 }
 
-fn socketReceive(args: [7]usize) abi.SocketReceiveError![3]usize {
+fn socketReceive(args: [7]usize, result: *[3]usize) abi.SocketReceiveError!void {
     const obj = try getObj(args[1], .{ .read = true });
     defer obj.release();
     const sock = obj.get(Socket) orelse return error.BadHandleKind;
 
     const user_buffer = @as([*]allowzero u8, @ptrFromInt(args[2]))[0..args[3]];
     const read = try sock.receiveUser(user_buffer);
-    return .{ read, 0, 0 };
+    result.* = .{ read, 0, 0 };
 }
 
-fn channelCreatePair(_: [7]usize) abi.ChannelCreatePairError![3]usize {
+fn channelCreatePair(_: [7]usize, result: *[3]usize) abi.ChannelCreatePairError!void {
     const rights: abi.Rights = .{
         .transfer = true,
         .wait = true,
@@ -238,10 +237,10 @@ fn channelCreatePair(_: [7]usize) abi.ChannelCreatePairError![3]usize {
     errdefer std.debug.assert(table.fetchRemoveLocked(h0) != null);
     const h1 = try table.putLocked(d1);
 
-    return .{ @backingInt(h0), @backingInt(h1), 0 };
+    result.* = .{ @backingInt(h0), @backingInt(h1), 0 };
 }
 
-fn channelSend(args: [7]usize) abi.ChannelSendError![3]usize {
+fn channelSend(args: [7]usize, _: *[3]usize) abi.ChannelSendError!void {
     const obj = try getObj(args[1], .{ .write = true });
     defer obj.release();
     const channel = obj.get(Channel) orelse return error.BadHandleKind;
@@ -348,16 +347,14 @@ fn channelSend(args: [7]usize) abi.ChannelSendError![3]usize {
     }
 
     try channel.send(msg);
-    return @splat(0);
 }
 
-fn channelReceive(args: [7]usize) abi.ChannelReceiveError![3]usize {
+fn channelReceive(args: [7]usize, result: *[3]usize) abi.ChannelReceiveError!void {
     const obj = try getObj(args[1], .{ .read = true });
     defer obj.release();
     const channel = obj.get(Channel) orelse return error.BadHandleKind;
 
-    // TODO: return byte and handle count on error.TooBig
-    const msg = try channel.receive(args[3], args[5]) orelse return error.IsEmpty;
+    const msg = try channel.receive(args[3], args[5], &result[0], &result[1]) orelse return error.IsEmpty;
     defer msg.destroyNoReleaseHandles();
 
     var handle_buffer: [abi.max_channel_msg_handles]abi.HandleReceive = undefined;
@@ -395,11 +392,9 @@ fn channelReceive(args: [7]usize) abi.ChannelReceiveError![3]usize {
         const buffer = remaining[0..@min(remaining.len, mem.page_size)];
         if (!arch.copyToUser(buffer, index.toDirectMap().bytes[0..buffer.len])) return error.Fault;
     }
-
-    return .{ msg.data_size, msg.desc_count, 0 };
 }
 
-fn klogWrite(args: [7]usize) abi.KLogWriteError![3]usize {
+fn klogWrite(args: [7]usize, _: *[3]usize) abi.KLogWriteError!void {
     const obj = try getObj(args[1], .{ .write = true });
     defer obj.release();
     if (obj.kind != .klog) return error.BadHandleKind;
@@ -419,11 +414,9 @@ fn klogWrite(args: [7]usize) abi.KLogWriteError![3]usize {
         .truncated = args[3] > abi.max_klog_msg,
         .pid = Thread.current().proc.?.obj.id,
     });
-
-    return @splat(0);
 }
 
-fn klogRead(args: [7]usize) abi.KLogReadError![3]usize {
+fn klogRead(args: [7]usize, result: *[3]usize) abi.KLogReadError!void {
     const obj = try getObj(args[1], .{ .read = true });
     defer obj.release();
     const klog = obj.get(KLog) orelse return error.BadHandleKind;
@@ -438,10 +431,10 @@ fn klogRead(args: [7]usize) abi.KLogReadError![3]usize {
     const full_len_capped = @min(msg_len + @sizeOf(abi.KLogEntry), user_buffer.len);
     if (!arch.copyToUser(user_buffer[0..full_len_capped], full_buffer[0..full_len_capped])) return error.Fault;
 
-    return .{ msg_len, 0, 0 };
+    result.* = .{ msg_len, 0, 0 };
 }
 
-fn klogDisableBackend(args: [7]usize) abi.KLogDisableBackendError![3]usize {
+fn klogDisableBackend(args: [7]usize, result: *[3]usize) abi.KLogDisableBackendError!void {
     const obj = getObj(args[1], .{}) catch |err| return switch (err) {
         error.NoRight => unreachable,
         else => |x| x,
@@ -450,10 +443,10 @@ fn klogDisableBackend(args: [7]usize) abi.KLogDisableBackendError![3]usize {
     const resource = obj.get(Resource) orelse return error.BadHandleKind;
 
     const last_entry = try KLog.disableBackend(resource);
-    return .{ last_entry, 0, 0 };
+    result.* = .{ last_entry, 0, 0 };
 }
 
-fn vmoCreate(args: [7]usize) abi.VmoCreateError![3]usize {
+fn vmoCreate(args: [7]usize, result: *[3]usize) abi.VmoCreateError!void {
     const size = args[1];
     const vmo = try Vmo.create(size);
 
@@ -466,10 +459,10 @@ fn vmoCreate(args: [7]usize) abi.VmoCreateError![3]usize {
         .rights = .basic_rwx,
     });
 
-    return .{ @backingInt(h), 0, 0 };
+    result.* = .{ @backingInt(h), 0, 0 };
 }
 
-fn vmoWrite(args: [7]usize) abi.VmoWriteError![3]usize {
+fn vmoWrite(args: [7]usize, _: *[3]usize) abi.VmoWriteError!void {
     const obj = try getObj(args[1], .{ .write = true });
     defer obj.release();
     const vmo = obj.get(Vmo) orelse return error.BadHandleKind;
@@ -486,11 +479,9 @@ fn vmoWrite(args: [7]usize) abi.VmoWriteError![3]usize {
         remaining_user = remaining_user[data.len..];
         vmo_offset += data.len;
     }
-
-    return @splat(0);
 }
 
-fn vmoRead(args: [7]usize) abi.VmoReadError![3]usize {
+fn vmoRead(args: [7]usize, _: *[3]usize) abi.VmoReadError!void {
     const obj = try getObj(args[1], .{ .read = true });
     defer obj.release();
     const vmo = obj.get(Vmo) orelse return error.BadHandleKind;
@@ -508,11 +499,9 @@ fn vmoRead(args: [7]usize) abi.VmoReadError![3]usize {
 
         if (!arch.copyToUser(user, buffer)) return error.Fault;
     }
-
-    return @splat(0);
 }
 
-fn vmoGetSize(args: [7]usize) abi.VmoGetSizeError![3]usize {
+fn vmoGetSize(args: [7]usize, result: *[3]usize) abi.VmoGetSizeError!void {
     const obj = getObj(args[1], .{}) catch |err| return switch (err) {
         error.NoRight => unreachable,
         else => |x| x,
@@ -521,10 +510,10 @@ fn vmoGetSize(args: [7]usize) abi.VmoGetSizeError![3]usize {
     const vmo = obj.get(Vmo) orelse return error.BadHandleKind;
     const l = vmo.lock.lock();
     defer l.unlock();
-    return .{ vmo.size, 0, 0 };
+    result.* = .{ vmo.size, 0, 0 };
 }
 
-fn vmarMap(args: [7]usize) abi.VmarMapError![3]usize {
+fn vmarMap(args: [7]usize, result: *[3]usize) abi.VmarMapError!void {
     const requested_vmar_offset = args[2];
     const vmo_offset = args[4];
     const len = args[5];
@@ -580,10 +569,10 @@ fn vmarMap(args: [7]usize) abi.VmarMapError![3]usize {
         .x = rights.exec,
     });
 
-    return .{ vmar_page_offset * mem.page_size, 0, 0 };
+    result.* = .{ vmar_page_offset * mem.page_size, 0, 0 };
 }
 
-fn processCreate(_: [7]usize) abi.ProcessCreateError![3]usize {
+fn processCreate(_: [7]usize, result: *[3]usize) abi.ProcessCreateError!void {
     const handle_table = HandleTable.getCurrent();
     const proc = try Process.create();
     const l = handle_table.lock.lock();
@@ -606,10 +595,10 @@ fn processCreate(_: [7]usize) abi.ProcessCreateError![3]usize {
         .rights = .basic_rwx,
     });
 
-    return .{ @backingInt(proc_h), @backingInt(vmar_h), 0 };
+    result.* = .{ @backingInt(proc_h), @backingInt(vmar_h), 0 };
 }
 
-fn processTransferHandles(args: [7]usize) abi.ProcessTransferHandlesError![3]usize {
+fn processTransferHandles(args: [7]usize, _: *[3]usize) abi.ProcessTransferHandlesError!void {
     const proc = Thread.current().proc.?;
     const other_obj = try getObj(args[1], .{ .transfer_to = true });
     defer other_obj.release();
@@ -725,10 +714,9 @@ fn processTransferHandles(args: [7]usize) abi.ProcessTransferHandlesError![3]usi
     other.lock.unlockNoPreserveInt();
 
     if (!arch.copyToUser(std.mem.sliceAsBytes(user_out_handles), std.mem.sliceAsBytes(out_handles))) return error.Fault;
-    return @splat(0);
 }
 
-fn threadCreate(args: [7]usize) abi.ThreadCreateError![3]usize {
+fn threadCreate(args: [7]usize, result: *[3]usize) abi.ThreadCreateError!void {
     const handle_table = HandleTable.getCurrent();
     // TODO: add right for this
     const proc_obj = getObj(args[1], .{}) catch |err| return switch (err) {
@@ -749,10 +737,10 @@ fn threadCreate(args: [7]usize) abi.ThreadCreateError![3]usize {
         .rights = .basic,
     });
 
-    return .{ @backingInt(h), 0, 0 };
+    result.* = .{ @backingInt(h), 0, 0 };
 }
 
-fn threadStart(args: [7]usize) abi.ThreadStartError![3]usize {
+fn threadStart(args: [7]usize, _: *[3]usize) abi.ThreadStartError!void {
     var info: abi.ThreadStartInfo = undefined;
     if (!arch.copyFromUser(std.mem.asBytes(&info), @as([*]allowzero const u8, @ptrFromInt(args[2]))[0..@sizeOf(abi.ThreadStartInfo)])) return error.Fault;
 
@@ -773,31 +761,28 @@ fn threadStart(args: [7]usize) abi.ThreadStartError![3]usize {
     const thread = thread_obj.get(Thread) orelse return error.BadHandleKind;
 
     try thread.start(&state);
-    return @splat(0);
 }
 
-fn threadExit(_: [7]usize) ![3]usize {
+fn threadExit(_: [7]usize, _: *[3]usize) !void {
     Thread.exitCurrent();
 }
 
-fn getBootNs(_: [7]usize) ![3]usize {
-    return .{ arch.time.getBootNs(), 0, 0 };
+fn getBootNs(_: [7]usize, result: *[3]usize) !void {
+    result.* = .{ arch.time.getBootNs(), 0, 0 };
 }
 
-fn sleepUntil(args: [7]usize) ![3]usize {
+fn sleepUntil(args: [7]usize, _: *[3]usize) !void {
     const deadline: abi.Deadline = @bitCast(args[1]);
     const resolved = deadline.resolve(arch.time.getBootNs());
 
     switch (resolved) {
-        .no_wait => return @splat(0),
+        .no_wait => return,
         .never => scheduler.schedule(.blocked),
         .until_ns => |ns| scheduler.schedule(.{ .sleeping = .{ .until_ns = ns } }),
     }
-
-    return @splat(0);
 }
 
-fn resourceClone(args: [7]usize) abi.ResourceCloneError![3]usize {
+fn resourceClone(args: [7]usize, result: *[3]usize) abi.ResourceCloneError!void {
     const handle_table = HandleTable.getCurrent();
     const l = handle_table.lock.lock();
     defer l.unlock();
@@ -821,10 +806,10 @@ fn resourceClone(args: [7]usize) abi.ResourceCloneError![3]usize {
         .rights = desc.rights,
     });
 
-    return .{ @backingInt(h), 0, 0 };
+    result.* = .{ @backingInt(h), 0, 0 };
 }
 
-fn x86IoPortsAcquire(args: [7]usize) abi.X86IoPortsAcquireError![3]usize {
+fn x86IoPortsAcquire(args: [7]usize, _: *[3]usize) abi.X86IoPortsAcquireError!void {
     const obj = try getObj(args[1], .{});
     defer obj.release();
     const resource = obj.get(Resource) orelse return error.BadHandleKind;
@@ -832,7 +817,7 @@ fn x86IoPortsAcquire(args: [7]usize) abi.X86IoPortsAcquireError![3]usize {
 
     const base = args[2];
     const len = args[3];
-    if (len == 0) return @splat(0);
+    if (len == 0) return;
     if (base >= 65536 or len > 65536 - base) return error.NoRight;
     const end = base + len;
     if (base < resource.base or end > resource.base + resource.len) return error.NoRight;
@@ -877,6 +862,4 @@ fn x86IoPortsAcquire(args: [7]usize) abi.X86IoPortsAcquireError![3]usize {
             arch.sendRescheduleIpi(@intCast(cpu));
         }
     }
-
-    return @splat(0);
 }

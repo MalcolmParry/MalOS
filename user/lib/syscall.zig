@@ -32,7 +32,7 @@ pub fn handleDuplicate(handle: abi.Handle, rights: abi.Rights) !abi.Handle {
     };
 }
 
-pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline: abi.Deadline) !abi.Signals {
+pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline: abi.Deadline) !struct { bool, abi.Signals } {
     const result = syscall(.{
         @backingInt(abi.Syscall.object_wait),
         @backingInt(handle),
@@ -41,10 +41,10 @@ pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline: abi.Deadl
     });
 
     return switch (try readStatus(result[0])) {
-        .success => .fromUsizeUnsafe(result[1]),
+        .success => .{ false, .fromUsizeUnsafe(result[1]) },
+        .timeout => .{ true, .fromUsizeUnsafe(result[1]) },
         .bad_handle => error.BadHandle,
         .no_right => error.NoRight,
-        .timeout => error.Timeout,
         else => unexpected(result[0]),
     };
 }
@@ -86,7 +86,7 @@ pub fn channelSend(channel: abi.Handle, bytes: []const u8, handle_transfers: []c
     };
 }
 
-pub fn channelReceive(channel: abi.Handle, bytes: []u8, handles: []abi.HandleReceive) !struct { usize, usize } {
+pub fn channelReceive(channel: abi.Handle, bytes: []u8, handles: []abi.HandleReceive, data_size: *usize, handle_count: *usize) !void {
     const result = syscall(.{
         @backingInt(abi.Syscall.channel_receive),
         @backingInt(channel),
@@ -96,8 +96,11 @@ pub fn channelReceive(channel: abi.Handle, bytes: []u8, handles: []abi.HandleRec
         handles.len,
     });
 
+    data_size.* = result[1];
+    handle_count.* = result[2];
+
     return switch (try readStatus(result[0])) {
-        .success => .{ result[1], result[2] },
+        .success => {},
         .bad_handle => error.BadHandle,
         .bad_handle_kind => error.BadHandleKind,
         .too_big => error.TooBig,

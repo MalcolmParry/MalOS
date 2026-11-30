@@ -44,8 +44,10 @@ pub fn main(initrd: Handle) !void {
         try lib.syscall.channelSend(h0, "msg from channel", &.{});
 
         var buffer: [128]u8 = undefined;
-        const bytes, _ = try lib.syscall.channelReceive(h1, &buffer, &.{});
-        lib.syscall.klogWrite(lib.klog, buffer[0..bytes], .info) catch {};
+        var data_size: usize = undefined;
+        var handle_count: usize = undefined;
+        try lib.syscall.channelReceive(h1, &buffer, &.{}, &data_size, &handle_count);
+        lib.syscall.klogWrite(lib.klog, buffer[0..data_size], .info) catch {};
     }
 
     {
