@@ -49,6 +49,25 @@ pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline: abi.Deadl
     };
 }
 
+pub fn objectWaitAsync(handle: abi.Handle, port: abi.Handle, expected: abi.Signals, key: u64) !void {
+    const result = syscall(.{
+        @backingInt(abi.Syscall.object_wait_async),
+        @backingInt(handle),
+        @backingInt(port),
+        expected.toUsize(),
+        key,
+    });
+
+    return switch (try readStatus(result[0])) {
+        .success => {},
+        .out_of_memory => error.OutOfMemory,
+        .bad_handle => error.BadHandle,
+        .bad_handle_kind => error.BadHandleKind,
+        .no_right => error.NoRight,
+        else => unexpected(result[0]),
+    };
+}
+
 pub fn channelCreatePair() !struct { abi.Handle, abi.Handle } {
     const result = syscall(.{@backingInt(abi.Syscall.channel_create_pair)});
 
@@ -309,6 +328,36 @@ pub fn vmarMap(vmar: abi.Handle, vmar_offset: usize, vmo: abi.Handle, vmo_offset
         .not_aligned => error.NotAligned,
         .no_gap => error.NoGap,
         .out_of_memory => error.OutOfMemory,
+        else => unexpected(result[0]),
+    };
+}
+
+pub fn portCreate() !abi.Handle {
+    const result = syscall(.{@backingInt(abi.Syscall.port_create)});
+
+    return switch (try readStatus(result[0])) {
+        .success => .fromUsizeUnsafe(result[1]),
+        .out_of_memory => error.OutOfMemory,
+        .too_many_handles => error.TooManyHandles,
+        else => unexpected(result[0]),
+    };
+}
+
+pub fn portWait(port: abi.Handle, deadline: abi.Deadline, packet: *allowzero align(1) abi.PortPacket) !void {
+    const result = syscall(.{
+        @backingInt(abi.Syscall.port_wait),
+        @backingInt(port),
+        @as(u64, @bitCast(deadline)),
+        @intFromPtr(packet),
+    });
+
+    return switch (try readStatus(result[0])) {
+        .success => {},
+        .timeout => error.Timeout,
+        .bad_handle => error.BadHandle,
+        .bad_handle_kind => error.BadHandleKind,
+        .no_right => error.NoRight,
+        .fault => error.Fault,
         else => unexpected(result[0]),
     };
 }

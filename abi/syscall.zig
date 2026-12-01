@@ -12,6 +12,7 @@ pub const Syscall = enum(usize) {
     handle_duplicate,
 
     object_wait,
+    object_wait_async,
 
     channel_create_pair,
     channel_send,
@@ -31,6 +32,9 @@ pub const Syscall = enum(usize) {
     vmo_get_size,
 
     vmar_map,
+
+    port_create,
+    port_wait,
 
     process_create,
     process_transfer_handles,
@@ -215,6 +219,7 @@ pub const ObjectKind = enum(u8) {
     thread,
     vmo,
     vmar,
+    port,
     resource,
     _,
 };
@@ -323,6 +328,33 @@ pub const KLogEntry = extern struct {
     };
 };
 
+pub const PortPacket = extern struct {
+    key: u64,
+    kind: Kind,
+    reserved: [7]u8 = @splat(0),
+    payload: Payload,
+
+    pub const Kind = enum(u8) {
+        signal,
+        _,
+    };
+
+    pub const Payload = extern union {
+        signal: Signal,
+    };
+
+    pub const Signal = extern struct {
+        trigger: Signals,
+        observed: Signals,
+        reserved: [8]u8 = @splat(0),
+    };
+
+    comptime {
+        std.debug.assert(@sizeOf(Payload) == 16);
+        std.debug.assert(@sizeOf(Payload) == @sizeOf(Signal));
+    }
+};
+
 pub const ResourceKind = enum(u8) {
     klog_backend_serial,
     x86_ioports,
@@ -332,6 +364,7 @@ pub const HandleCloseError = error{BadHandle};
 pub const HandleDuplicateError = error{ BadHandle, OutOfMemory, TooManyHandles, BadArg, NoRight };
 
 pub const ObjectWaitError = error{ BadArg, BadHandle, NoRight, Timeout };
+pub const ObjectWaitAsyncError = error{ BadArg, BadHandle, BadHandleKind, NoRight, OutOfMemory };
 
 pub const SocketCreatePairError = error{ TooManyHandles, OutOfMemory };
 pub const SocketSendError = error{ BadHandle, BadHandleKind, Fault, PeerClosed, IsFull, NoRight };
@@ -351,6 +384,9 @@ pub const VmoReadError = error{ BadHandle, BadHandleKind, OutOfRange, NoRight, F
 pub const VmoGetSizeError = error{ BadHandle, BadHandleKind };
 
 pub const VmarMapError = error{ BadHandle, BadHandleKind, NoRight, BadArg, NotAligned, OutOfRange, NoGap, OutOfMemory };
+
+pub const PortCreateError = error{ OutOfMemory, TooManyHandles };
+pub const PortWaitError = error{ BadHandle, BadHandleKind, NoRight, Timeout, Fault };
 
 pub const ProcessCreateError = error{ OutOfMemory, TooManyHandles };
 pub const ProcessTransferHandlesError = error{ OutOfMemory, TooManyHandles, BadHandle, BadHandleKind, TooBig, Fault, BadArg, NoRight, BadState };

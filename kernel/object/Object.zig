@@ -1,4 +1,5 @@
 const std = @import("std");
+const gpa = @import("../mem/gpa.zig").allocator;
 const arch = @import("../arch/arch.zig").current;
 const abi = @import("abi");
 const Spinlock = @import("../sync/Spinlock.zig");
@@ -11,6 +12,7 @@ const Vmar = @import("Vmar.zig");
 const Process = @import("../proc/Process.zig");
 const Thread = @import("../proc/Thread.zig");
 const Resource = @import("Resource.zig");
+const Port = @import("Port.zig");
 const Object = @This();
 const Signals = abi.syscall.Signals;
 
@@ -38,6 +40,7 @@ pub const Kind = enum {
     vmo,
     vmar,
 
+    port,
     resource,
 
     pub fn fromType(comptime T: type) Kind {
@@ -49,6 +52,7 @@ pub const Kind = enum {
             Thread => .thread,
             Vmo => .vmo,
             Vmar => .vmar,
+            Port => .port,
             Resource => .resource,
             else => @compileError("bad type"),
         };
@@ -63,6 +67,7 @@ pub const Kind = enum {
             .thread => .thread,
             .vmo => .vmo,
             .vmar => .vmar,
+            .port => .port,
             .resource => .resource,
         };
     }
@@ -86,6 +91,7 @@ pub fn release(obj: *Object) void {
         .thread => obj.getAssertKind(Thread).destroy(),
         .vmo => obj.getAssertKind(Vmo).destroy(),
         .vmar => obj.getAssertKind(Vmar).destroy(),
+        .port => obj.getAssertKind(Port).destroy(),
         .resource => obj.getAssertKind(Resource).destroy(),
     }
 }
@@ -104,6 +110,16 @@ pub const Waiter = struct {
     prev: ?*Waiter,
     next: ?*Waiter,
     expected_signals: abi.syscall.Signals,
+    kind: Waiter.Kind,
+
+    pub const Kind = enum {
+        thread,
+        port_packet,
+    };
+};
+
+pub const ThreadWaiter = struct {
+    waiter: Waiter,
     thread: *Thread,
 };
 
@@ -136,7 +152,24 @@ pub fn updateSignals(obj: *Object, set_mask: Signals, clear_mask: Signals) void 
         waiter.prev = null;
         waiter.next = null;
 
-        scheduler.wake(waiter.thread);
+        switch (waiter.kind) {
+            .thread => {
+                const thread_waiter: *ThreadWaiter = @fieldParentPtr("waiter", waiter);
+                scheduler.wake(thread_waiter.thread);
+            },
+            .port_packet => {
+                const packet: *Port.SignalPacket = @fieldParentPtr("waiter", waiter);
+                const port = packet.packet.port;
+                port.lock.lockNoPreserveInt();
+                defer port.lock.unlockNoPreserveInt();
+
+                if (port.closing) continue;
+
+                packet.observed = new;
+                port.unlinkWaitingLocked(&packet.packet);
+                port.linkQueuedLocked(&packet.packet);
+            },
+        }
     }
 }
 
@@ -154,15 +187,19 @@ pub fn waitForSignals(obj: *Object, expected: Signals, deadline: abi.syscall.Dea
         return .{ true, first_observed };
     }
 
-    var waiter: Waiter = .{
-        .prev = null,
-        .next = obj.first_waiter,
-        .expected_signals = expected,
+    var thread_waiter: ThreadWaiter = .{
+        .waiter = .{
+            .prev = null,
+            .next = obj.first_waiter,
+            .expected_signals = expected,
+            .kind = .thread,
+        },
         .thread = Thread.current(),
     };
 
-    if (obj.first_waiter) |next| next.prev = &waiter;
-    obj.first_waiter = &waiter;
+    const waiter = &thread_waiter.waiter;
+    if (obj.first_waiter) |next| next.prev = waiter;
+    obj.first_waiter = waiter;
 
     scheduler.lock.lockNoPreserveInt();
     obj.signal_lock.unlockNoPreserveInt();
@@ -181,7 +218,7 @@ pub fn waitForSignals(obj: *Object, expected: Signals, deadline: abi.syscall.Dea
         defer obj.signal_lock.unlockNoPreserveInt();
 
         const observed = obj.signals;
-        const in_list = obj.first_waiter == &waiter or waiter.prev != null or waiter.next != null;
+        const in_list = obj.first_waiter == waiter or waiter.prev != null or waiter.next != null;
         if (!in_list) break :blk .{ false, observed };
 
         if (waiter.prev) |prev| {
@@ -199,4 +236,43 @@ pub fn waitForSignals(obj: *Object, expected: Signals, deadline: abi.syscall.Dea
 
     if (l.int_enable) arch.interrupt.enable();
     return .{ timeout, observed };
+}
+
+pub fn waitAsync(obj: *Object, port: *Port, expected: Signals, key: u64) !void {
+    const packet = try gpa.create(Port.SignalPacket);
+    packet.* = .{
+        .packet = .{
+            .port = port,
+            .kind = .signal,
+            .key = key,
+        },
+        .waiter = .{
+            .prev = null,
+            .next = null,
+            .expected_signals = expected,
+            .kind = .port_packet,
+        },
+        .obj = obj,
+        .observed = undefined,
+    };
+
+    const l = obj.signal_lock.lock();
+    port.lock.lockNoPreserveInt();
+    defer {
+        port.lock.unlockNoPreserveInt();
+        l.unlock();
+    }
+
+    obj.acquire();
+    if (obj.signals.intersect(expected) == Signals{}) {
+        const waiter = &packet.waiter;
+        if (obj.first_waiter) |next| next.prev = waiter;
+        waiter.next = obj.first_waiter;
+        obj.first_waiter = waiter;
+
+        port.linkWaitingLocked(&packet.packet);
+    } else {
+        packet.observed = obj.signals;
+        port.linkQueuedLocked(&packet.packet);
+    }
 }

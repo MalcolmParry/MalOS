@@ -16,6 +16,7 @@ const Vmar = @import("object/Vmar.zig");
 const Process = @import("proc/Process.zig");
 const KLog = @import("object/KLog.zig");
 const Resource = @import("object/Resource.zig");
+const Port = @import("object/Port.zig");
 const scheduler = @import("proc/scheduler.zig");
 
 const Handler = fn (args: [7]usize, result: *[3]usize) Error!void;
@@ -67,6 +68,7 @@ pub fn handler(args: [7]usize) [4]usize {
         .handle_duplicate => &handleDuplicate,
 
         .object_wait => &objectWait,
+        .object_wait_async => &objectWaitAsync,
 
         .channel_create_pair => &channelCreatePair,
         .channel_send => &channelSend,
@@ -86,6 +88,9 @@ pub fn handler(args: [7]usize) [4]usize {
         .vmo_get_size => &vmoGetSize,
 
         .vmar_map => &vmarMap,
+
+        .port_create => &portCreate,
+        .port_wait => &portWait,
 
         .process_create => &processCreate,
         .process_transfer_handles => &processTransferHandles,
@@ -169,6 +174,21 @@ fn objectWait(args: [7]usize, result: *[3]usize) abi.ObjectWaitError!void {
     const timeout, const observed = obj.waitForSignals(signals, deadline.resolve(arch.time.getBootNs()));
     result[0] = observed.toUsize();
     if (timeout) return error.Timeout;
+}
+
+fn objectWaitAsync(args: [7]usize, _: *[3]usize) abi.ObjectWaitAsyncError!void {
+    const signals: abi.Signals = try .fromUsize(args[3]);
+    const key: u64 = args[4];
+
+    const port_obj = try getObj(args[2], .{ .write = true });
+    defer port_obj.release();
+    const port = port_obj.get(Port) orelse return error.BadHandleKind;
+
+    const obj = try getObj(args[1], .{ .wait = true });
+    defer obj.release();
+    if (obj.kind == .port) return error.BadHandleKind;
+
+    try obj.waitAsync(port, signals, key);
 }
 
 fn socketCreatePair(_: [7]usize, result: *[3]usize) abi.SocketCreatePairError!void {
@@ -570,6 +590,65 @@ fn vmarMap(args: [7]usize, result: *[3]usize) abi.VmarMapError!void {
     });
 
     result.* = .{ vmar_page_offset * mem.page_size, 0, 0 };
+}
+
+fn portCreate(_: [7]usize, result: *[3]usize) abi.PortCreateError!void {
+    const port = try Port.create();
+
+    const table = HandleTable.getCurrent();
+    const l = table.lock.lock();
+    defer l.unlock();
+
+    const handle = try table.putLocked(.{
+        .obj = &port.obj,
+        .rights = .basic_rw,
+    });
+
+    result.* = .{ @backingInt(handle), 0, 0 };
+}
+
+fn portWait(args: [7]usize, _: *[3]usize) abi.PortWaitError!void {
+    const obj = try getObj(args[1], .{ .wait = true });
+    defer obj.release();
+    const port = obj.get(Port) orelse return error.BadHandleKind;
+
+    const deadline_unresolved: abi.Deadline = @bitCast(args[2]);
+    const deadline = deadline_unresolved.resolve(arch.time.getBootNs());
+
+    const user_packet: *allowzero align(1) abi.PortPacket = @ptrFromInt(args[3]);
+
+    while (true) {
+        const packet = port.popQueued() orelse {
+            const timeout, _ = obj.waitForSignals(.{ .readable = true }, deadline);
+            if (timeout) return error.Timeout;
+            continue;
+        };
+
+        var abi_packet: abi.PortPacket = .{
+            .kind = switch (packet.kind) {
+                .signal => .signal,
+            },
+            .key = packet.key,
+            .payload = undefined,
+        };
+
+        switch (packet.kind) {
+            .signal => {
+                const signal: *Port.SignalPacket = @fieldParentPtr("packet", packet);
+                signal.obj.release();
+
+                abi_packet.payload = .{ .signal = .{
+                    .trigger = signal.waiter.expected_signals,
+                    .observed = signal.observed,
+                } };
+
+                gpa.destroy(signal);
+            },
+        }
+
+        if (!arch.copyToUser(std.mem.asBytes(user_packet), std.mem.asBytes(&abi_packet))) return error.Fault;
+        return;
+    }
 }
 
 fn processCreate(_: [7]usize, result: *[3]usize) abi.ProcessCreateError!void {

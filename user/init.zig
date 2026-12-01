@@ -86,6 +86,25 @@ pub fn main(initrd: Handle) !void {
         std.log.info("data from vmo map: '{s}'", .{map[base + 3 ..][0..msg.len]});
     }
 
+    {
+        const port = try lib.syscall.portCreate();
+        defer lib.syscall.handleClose(port) catch unreachable;
+
+        const h0, const h1 = try lib.syscall.socketCreatePair();
+        defer {
+            lib.syscall.handleClose(h0) catch unreachable;
+            lib.syscall.handleClose(h1) catch unreachable;
+        }
+
+        _ = try lib.syscall.socketSend(h0, "hello world");
+        try lib.syscall.objectWaitAsync(h1, port, .{ .readable = true }, 0);
+
+        var packet: abi.syscall.PortPacket = undefined;
+        try lib.syscall.portWait(port, .never, &packet);
+
+        std.log.info("packet: {any}", .{packet});
+    }
+
     const disk = getDrive(.{
         .io_base = 0x1f0,
         .kind = .master,
