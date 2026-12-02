@@ -130,8 +130,8 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
             transfers_written += 1;
         }
 
-        transfers_written = 0;
         try lib.syscall.processTransferHandles(proc, resource_transfers[0..descs.len], resource_child_handles[0..descs.len]);
+        transfers_written = 0;
         var resource_args: [batch_size]abi.proc_args.Resource = undefined;
 
         for (resource_args[0..descs.len], resource_child_handles[0..descs.len], descs) |*arg, child_h, desc| {

@@ -20,6 +20,7 @@ const descs_per_node = 256;
 const desc_index_bits = 8;
 const max_descs = node_count * descs_per_node;
 const invalid_index = std.math.maxInt(u32);
+const reserved_marker = invalid_index - 1;
 const Gen = u13;
 
 comptime {
@@ -89,58 +90,9 @@ pub fn getLocked(table: *HandleTable, abi_h: abi.Handle) ?Desc {
 
 pub fn putLocked(table: *HandleTable, desc: Desc) !abi.Handle {
     errdefer desc.obj.release();
-
-    if (table.first_free_index != invalid_index) {
-        const node_index = table.first_free_index >> desc_index_bits;
-        const desc_index = table.first_free_index & ((1 << desc_index_bits) - 1);
-
-        const node_page = table.nodes[node_index].unwrap().?;
-        const desc_slots: *[descs_per_node]DescSlot = @ptrCast(node_page.toDirectMap());
-        const slot = &desc_slots[desc_index];
-
-        std.debug.assert(slot.obj == null);
-        table.first_free_index = slot.rights_or_next_free;
-        slot.obj = desc.obj;
-        slot.rights_or_next_free = @bitCast(desc.rights);
-
-        const h: InternalHandle = .{
-            .desc_index = @intCast(desc_index),
-            .node_index = @intCast(node_index),
-            .gen = @truncate(slot.gen),
-        };
-
-        return @bitCast(h);
-    }
-
-    const node_index = table.node_bump;
-    if (node_index >= node_count) return error.TooManyHandles;
-    const node_page: pmm.Index = try pmm.allocPage();
-    const desc_slots: *[descs_per_node]DescSlot = @ptrCast(node_page.toDirectMap());
-
-    for (desc_slots[1..], 2..) |*slot, next| {
-        slot.* = .{
-            .obj = null,
-            .rights_or_next_free = if (next >= descs_per_node) invalid_index else @intCast((node_index << desc_index_bits) | next),
-            .gen = 0,
-        };
-    }
-
-    desc_slots[0] = .{
-        .obj = desc.obj,
-        .rights_or_next_free = @bitCast(desc.rights),
-        .gen = 0,
-    };
-
-    const h: InternalHandle = .{
-        .desc_index = 0,
-        .node_index = @intCast(node_index),
-        .gen = 0,
-    };
-
-    table.nodes[node_index] = .wrap(node_page);
-    table.node_bump += 1;
-    table.first_free_index = (node_index << desc_index_bits) | 1;
-    return @bitCast(h);
+    const h = try table.reserveLocked();
+    table.fillReservedLocked(h, desc);
+    return h;
 }
 
 pub fn fetchRemoveLocked(table: *HandleTable, abi_h: abi.Handle) ?Desc {
@@ -166,6 +118,95 @@ pub fn fetchRemoveLocked(table: *HandleTable, abi_h: abi.Handle) ?Desc {
     table.first_free_index = (@as(u32, h.node_index) << desc_index_bits) | h.desc_index;
 
     return desc;
+}
+
+pub fn reserveLocked(table: *HandleTable) !abi.Handle {
+    if (table.first_free_index != invalid_index) {
+        const node_index = table.first_free_index >> desc_index_bits;
+        const desc_index = table.first_free_index & ((1 << desc_index_bits) - 1);
+
+        const node_page = table.nodes[node_index].unwrap().?;
+        const desc_slots: *[descs_per_node]DescSlot = @ptrCast(node_page.toDirectMap());
+        const slot = &desc_slots[desc_index];
+
+        assert(slot.obj == null);
+        table.first_free_index = slot.rights_or_next_free;
+        slot.rights_or_next_free = reserved_marker;
+
+        const h: InternalHandle = .{
+            .desc_index = @intCast(desc_index),
+            .node_index = @intCast(node_index),
+            .gen = @truncate(slot.gen),
+        };
+
+        return @bitCast(h);
+    }
+
+    const node_index = table.node_bump;
+    if (node_index >= node_count) return error.TooManyHandles;
+    const node_page: pmm.Index = try pmm.allocPage();
+    const desc_slots: *[descs_per_node]DescSlot = @ptrCast(node_page.toDirectMap());
+
+    for (desc_slots[1..], 2..) |*slot, next| {
+        slot.* = .{
+            .obj = null,
+            .rights_or_next_free = if (next >= descs_per_node) invalid_index else @intCast((node_index << desc_index_bits) | next),
+            .gen = 0,
+        };
+    }
+
+    desc_slots[0] = .{
+        .obj = null,
+        .rights_or_next_free = reserved_marker,
+        .gen = 0,
+    };
+
+    const h: InternalHandle = .{
+        .desc_index = 0,
+        .node_index = @intCast(node_index),
+        .gen = 0,
+    };
+
+    table.nodes[node_index] = .wrap(node_page);
+    table.node_bump += 1;
+    table.first_free_index = (node_index << desc_index_bits) | 1;
+    return @bitCast(h);
+}
+
+pub fn unreserveLocked(table: *HandleTable, abi_h: abi.Handle) void {
+    const h: InternalHandle = @bitCast(abi_h);
+    assert(h.one == 1);
+    assert(h.node_index < node_count);
+
+    const node_page = table.nodes[h.node_index].unwrap() orelse unreachable;
+    const desc_slots: *[descs_per_node]DescSlot = @ptrCast(node_page.toDirectMap());
+    const slot = &desc_slots[h.desc_index];
+    assert(slot.obj == null);
+    assert(slot.rights_or_next_free == reserved_marker);
+    assert(@as(Gen, @truncate(slot.gen)) == h.gen);
+
+    slot.gen +%= 1;
+    slot.rights_or_next_free = table.first_free_index;
+    table.first_free_index = (@as(u32, h.node_index) << desc_index_bits) | h.desc_index;
+}
+
+pub fn fillReservedLocked(table: *HandleTable, abi_h: abi.Handle, desc: Desc) void {
+    const h: InternalHandle = @bitCast(abi_h);
+    assert(h.one == 1);
+    assert(h.node_index < node_count);
+
+    const node_page = table.nodes[h.node_index].unwrap() orelse unreachable;
+    const desc_slots: *[descs_per_node]DescSlot = @ptrCast(node_page.toDirectMap());
+    const slot = &desc_slots[h.desc_index];
+    assert(slot.obj == null);
+    assert(slot.rights_or_next_free == reserved_marker);
+    assert(@as(Gen, @truncate(slot.gen)) == h.gen);
+
+    slot.* = .{
+        .obj = desc.obj,
+        .rights_or_next_free = @bitCast(desc.rights),
+        .gen = slot.gen,
+    };
 }
 
 pub fn getCurrent() *HandleTable {
