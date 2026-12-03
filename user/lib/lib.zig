@@ -11,6 +11,7 @@ pub var resources: []const abi.proc_args.Resource = &.{};
 pub var strings: []const u8 = &.{};
 pub var klog: Handle = .invalid;
 pub var vmar: Handle = .invalid;
+pub var parent_channel: Handle = .invalid;
 
 pub fn log(
     comptime level: std.log.Level,

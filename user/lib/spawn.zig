@@ -41,7 +41,7 @@ pub fn loadElf(vmar: Handle, elf: []const u8) !LoadElfResult {
     return .{ .entry = header.entry };
 }
 
-pub const SpawnResult = struct { proc: Handle, vmar: Handle };
+pub const SpawnResult = struct { proc: Handle, vmar: Handle, channel: Handle };
 pub const SpawnInfo = struct {
     elf: []const u8,
     resources: []const ResourceDesc,
@@ -54,6 +54,12 @@ pub const SpawnInfo = struct {
 };
 
 pub fn spawn(info: SpawnInfo) !SpawnResult {
+    const channel_0, var channel_1 = try lib.syscall.channelCreatePair();
+    errdefer {
+        lib.syscall.handleClose(channel_0) catch unreachable;
+        if (channel_1 != .invalid) lib.syscall.handleClose(channel_1) catch unreachable;
+    }
+
     const proc, const vmar = try lib.syscall.processCreate();
     errdefer {
         lib.syscall.handleClose(proc) catch unreachable;
@@ -72,7 +78,7 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
     const args_vmo = try lib.syscall.vmoCreate(args_size);
     defer lib.syscall.handleClose(args_vmo) catch unreachable;
 
-    var child_handles: [3]Handle = undefined;
+    var child_handles: [4]Handle = undefined;
     try lib.syscall.processTransferHandles(proc, &.{
         .{
             .handle = args_vmo,
@@ -89,10 +95,17 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
             .op = .duplicate,
             .rights = .{ .same = true },
         },
+        .{
+            .handle = channel_1,
+            .op = .transfer,
+            .rights = .{ .same = true },
+        },
     }, &child_handles);
+    channel_1 = .invalid;
 
     const args_header: abi.proc_args.Header = .{
         .vmar = child_handles[1],
+        .channel = child_handles[3],
         .stdin = .none,
         .stdout = .none,
         .stderr = .{
@@ -164,5 +177,5 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
         .args = .{ @backingInt(child_handles[0]), 0, 0, 0, 0, 0 },
     });
 
-    return .{ .proc = proc, .vmar = vmar };
+    return .{ .proc = proc, .vmar = vmar, .channel = channel_0 };
 }

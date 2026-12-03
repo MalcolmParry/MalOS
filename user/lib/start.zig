@@ -27,6 +27,7 @@ pub fn _start(args_vmo_i: usize) callconv(.{ .x86_64_sysv = .{} }) noreturn {
     }
 
     lib.strings = args[header.string_offset..];
+    lib.parent_channel = header.channel;
 
     const Ret = @typeInfo(@TypeOf(root.main)).@"fn".return_type.?;
     switch (@typeInfo(Ret)) {

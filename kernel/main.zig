@@ -135,6 +135,7 @@ fn init(initrd: []const u8, initrd_vmo: *Vmo) !noreturn {
 
     header.* = .{
         .vmar = vmar_h,
+        .channel = .invalid,
         .stdin = .none,
         .stdout = .none,
         .stderr = .{

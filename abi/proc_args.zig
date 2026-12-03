@@ -1,8 +1,10 @@
 const std = @import("std");
 const syscall = @import("syscall.zig");
+const fs = @import("fs.zig");
 
 pub const Header = extern struct {
     vmar: syscall.Handle,
+    channel: syscall.Handle,
     stdin: File,
     stdout: File,
     stderr: File,
@@ -29,7 +31,7 @@ pub const Bind = extern struct {
 };
 
 pub const File = extern struct {
-    kind: Kind,
+    kind: fs.FileKind,
     reserved: [3]u8 = @splat(0),
     control_channel: syscall.Handle,
     data_handle: syscall.Handle,
@@ -38,12 +40,5 @@ pub const File = extern struct {
         .kind = .none,
         .control_channel = .invalid,
         .data_handle = .invalid,
-    };
-
-    pub const Kind = enum(u8) {
-        none,
-        klog,
-        vmo_backed,
-        _,
     };
 };
