@@ -93,10 +93,18 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
 
     const args_header: abi.proc_args.Header = .{
         .vmar = child_handles[1],
-        .klog = child_handles[2],
-        .initrd = .invalid,
+        .stdin = .none,
+        .stdout = .none,
+        .stderr = .{
+            .kind = .klog,
+            .control_channel = .invalid,
+            .data_handle = child_handles[2],
+        },
         .resource_offset = @intCast(resource_offset),
         .resource_count = @intCast(info.resources.len),
+        .bind_offset = 0,
+        .bind_count = 0,
+        .string_offset = 0,
     };
     try lib.syscall.vmoWrite(args_vmo, 0, std.mem.asBytes(&args_header));
 

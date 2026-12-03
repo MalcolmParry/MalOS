@@ -115,19 +115,46 @@ fn init(initrd: []const u8, initrd_vmo: *Vmo) !noreturn {
         .{ .handle = ioports_h, .kind = .x86_ioports, .base = 0, .len = 65536 },
     };
 
+    const strings = "/initrd";
+
+    const binds = [_]abi.proc_args.Bind{.{
+        .path_offset = 0,
+        .path_len = 7,
+        .file = .{
+            .kind = .vmo_backed,
+            .control_channel = .invalid,
+            .data_handle = initrd_h,
+        },
+    }};
+
     var args_buffer: [1024]u8 = @splat(0);
     const header: *align(1) abi.proc_args.Header = @ptrCast(&args_buffer);
+    const resource_offset = std.mem.Alignment.of(abi.proc_args.Resource).forward(@sizeOf(abi.proc_args.Header));
+    const bind_offset = std.mem.Alignment.of(abi.proc_args.Bind).forward(resource_offset + resources.len * @sizeOf(abi.proc_args.Resource));
+    const string_offset = bind_offset + binds.len * @sizeOf(abi.proc_args.Bind);
 
     header.* = .{
         .vmar = vmar_h,
-        .initrd = initrd_h,
-        .klog = klog_h,
-        .resource_offset = std.mem.alignForward(u32, @sizeOf(abi.proc_args.Header), @alignOf(abi.proc_args.Resource)),
+        .stdin = .none,
+        .stdout = .none,
+        .stderr = .{
+            .kind = .klog,
+            .control_channel = .invalid,
+            .data_handle = klog_h,
+        },
+        .resource_offset = @intCast(resource_offset),
         .resource_count = resources.len,
+        .bind_offset = @intCast(bind_offset),
+        .bind_count = binds.len,
+        .string_offset = @intCast(string_offset),
     };
 
     const resource_bytes = std.mem.asBytes(&resources);
-    @memcpy(args_buffer[header.resource_offset..][0..resource_bytes.len], resource_bytes);
+    @memcpy(args_buffer[resource_offset..][0..resource_bytes.len], resource_bytes);
+
+    const bind_bytes = std.mem.asBytes(&binds);
+    @memcpy(args_buffer[bind_offset..][0..bind_bytes.len], bind_bytes);
+    @memcpy(args_buffer[string_offset..][0..strings.len], strings);
 
     const args_vmo = try Vmo.create(args_buffer.len);
     try args_vmo.write(0, &args_buffer);

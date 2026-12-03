@@ -17,7 +17,14 @@ comptime {
     _ = lib;
 }
 
-pub fn main(initrd: Handle) !void {
+pub fn main() !void {
+    const initrd = blk: for (lib.binds) |bind| {
+        const path = lib.strings[bind.path_offset..][0..bind.path_len];
+        if (!std.mem.eql(u8, path, "/initrd")) continue;
+        if (bind.file.kind != .vmo_backed) @panic("bad initrd");
+        break :blk bind.file.data_handle;
+    } else @panic("no initrd");
+
     const initrd_size = try lib.syscall.vmoGetSize(initrd);
     const initrd_map = try lib.syscall.vmarMap(lib.vmar, 0, initrd, 0, initrd_size, .{});
 

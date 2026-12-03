@@ -15,7 +15,7 @@ comptime {
     _ = lib;
 }
 
-pub fn main(_: lib.Handle) !void {
+pub fn main() !void {
     const serial_backend = (lib.getResource(.klog_backend_serial, 0, 0) orelse @panic("no klog serial backend resource")).handle;
     const ioports = lib.getResource(.x86_ioports, 0x3f8, 8) orelse @panic("no ioports resource");
     try lib.syscall.x86IoPortsAcquire(ioports.handle, 0x3f8, 8);
