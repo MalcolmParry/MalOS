@@ -142,7 +142,8 @@ pub fn writeLocked(info: WriteInfo) void {
 
     if (!signal_readable_klogs) return;
     var maybe_klog = first_unreadable;
-    while (maybe_klog) |klog| : (maybe_klog = klog.next_unreadable) {
+    while (maybe_klog) |klog| {
+        maybe_klog = klog.next_unreadable;
         klog.obj.updateSignals(.{ .readable = true }, .{});
         klog.prev_unreadable = null;
         klog.next_unreadable = null;

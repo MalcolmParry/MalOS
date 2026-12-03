@@ -135,7 +135,6 @@ pub fn main(initrd: Handle) !void {
     }
 
     std.log.info("ext2 superblock:{s}", .{writer.buffered()});
-    lib.syscall.threadExit();
 }
 
 const sector_size = 512;
