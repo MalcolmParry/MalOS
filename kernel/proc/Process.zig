@@ -1,6 +1,6 @@
 const std = @import("std");
 const arch = @import("../arch/arch.zig").current;
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const Object = @import("../object/Object.zig");
 const HandleTable = @import("HandleTable.zig");
 const Vmar = @import("../object/Vmar.zig");
@@ -14,7 +14,7 @@ handle_table: *HandleTable,
 arch_specific: arch.cpu.PerProcess,
 vmar: *Vmar,
 
-lock: Spinlock,
+lock: IrqSpinlock,
 /// owned by lock
 state: State,
 /// owned by lock

@@ -3,11 +3,11 @@ const mem = @import("../mem/memory.zig");
 const pmm = @import("../mem/pmm.zig");
 const gpa = @import("../mem/gpa.zig").allocator;
 const Object = @import("Object.zig");
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const Vmo = @This();
 
 obj: Object,
-lock: Spinlock,
+lock: IrqSpinlock,
 size: usize,
 
 entries: [top_entries]pmm.OptIndex,

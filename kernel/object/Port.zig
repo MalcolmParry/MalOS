@@ -1,13 +1,13 @@
 const std = @import("std");
 const abi = @import("abi");
 const gpa = @import("../mem/gpa.zig").allocator;
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const Object = @import("Object.zig");
 const Port = @This();
 const assert = std.debug.assert;
 
 obj: Object,
-lock: Spinlock = .init,
+lock: IrqSpinlock = .init,
 closing: bool = false,
 first_waiting: ?*Packet,
 first_queued: ?*Packet,

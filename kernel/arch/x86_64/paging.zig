@@ -6,7 +6,7 @@ const arch = @import("x86_64.zig");
 const boot_info = @import("../../boot_info.zig");
 const virt_layout = @import("../../mem/virt_layout.zig");
 const apic = @import("apic.zig");
-const Spinlock = @import("../../sync/Spinlock.zig");
+const IrqSpinlock = @import("../../sync/IrqSpinlock.zig");
 const PerCpu = @import("../../PerCpu.zig");
 const Vmo = @import("../../object/Vmo.zig");
 
@@ -535,7 +535,7 @@ pub fn tlbFlushLocal(range: []mem.Page) void {
 pub const TlbShootdownQueue = struct {
     read_index: std.atomic.Value(u64) align(std.atomic.cache_line) = .init(0),
     write_index: std.atomic.Value(u64) align(std.atomic.cache_line) = .init(0),
-    write_lock: Spinlock = .init,
+    write_lock: IrqSpinlock = .init,
     buffer: [16]Shootdown = undefined,
 
     pub const Shootdown = struct {

@@ -3,7 +3,7 @@ const shared = @import("shared");
 const arch = @import("../arch/arch.zig").current;
 const abi = @import("abi").syscall;
 const gpa = @import("../mem/gpa.zig").allocator;
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const Object = @import("Object.zig");
 const Terminal = @import("../tty/Terminal.zig");
 const vga_text = @import("../drivers/x86/vga_text.zig");
@@ -17,7 +17,7 @@ cur_id: u64,
 prev_unreadable: ?*KLog,
 next_unreadable: ?*KLog,
 
-var lock: Spinlock = .init;
+var lock: IrqSpinlock = .init;
 var first_entry: u64 = 0;
 var entry_count: u64 = 0;
 var entries: [512]Entry = undefined;

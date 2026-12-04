@@ -5,12 +5,12 @@ const pmm = @import("../mem/pmm.zig");
 const PerCpu = @import("../PerCpu.zig");
 const Thread = @import("Thread.zig");
 const Object = @import("../object/Object.zig");
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const gpa = @import("../mem/gpa.zig").allocator;
 const assert = std.debug.assert;
 const HandleTable = @This();
 
-lock: Spinlock,
+lock: IrqSpinlock,
 nodes: [node_count]pmm.OptIndex,
 node_bump: u32,
 first_free_index: u32,

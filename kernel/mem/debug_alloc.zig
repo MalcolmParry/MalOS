@@ -2,11 +2,11 @@ const std = @import("std");
 const arch = @import("../arch/arch.zig").current;
 const mem = @import("memory.zig");
 const gpa = @import("gpa.zig");
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 
 const heap = mem.getRegion(.debug_heap).slice;
 const heap_pages = mem.getRegion(.debug_heap).page_slice;
-var lock: Spinlock = .init;
+var lock: IrqSpinlock = .init;
 var bump: usize = 0;
 var mapped_page_count: usize = 0;
 

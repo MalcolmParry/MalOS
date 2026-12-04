@@ -2,14 +2,14 @@ const std = @import("std");
 const arch = @import("../arch/arch.zig").current;
 const pmm = @import("pmm.zig");
 const mem = @import("memory.zig");
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 
 const stack_count = mem.getRegion(.kernel_stacks).size / stack_and_guard_size;
 const stack_size = mem.page_align.forward(32 * 1024);
 const stack_page_count = stack_size / mem.page_size;
 const stack_and_guard_size = stack_size + mem.page_size;
 
-var lock: Spinlock = .init;
+var lock: IrqSpinlock = .init;
 var bump: usize = 0;
 var first_stack: ?*usize = null;
 

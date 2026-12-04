@@ -3,14 +3,14 @@ const arch = @import("../arch/arch.zig").current;
 const mem = @import("../mem/memory.zig");
 const pmm = @import("../mem/pmm.zig");
 const Object = @import("Object.zig");
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const gpa = @import("../mem/gpa.zig").allocator;
 const Socket = @This();
 
 const buffer_size = mem.page_size;
 
 obj: Object,
-lock: Spinlock,
+lock: IrqSpinlock,
 end: u1,
 read_offset: usize,
 write_offset: usize,

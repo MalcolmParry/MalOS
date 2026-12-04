@@ -2,7 +2,7 @@ const std = @import("std");
 const gpa = @import("../mem/gpa.zig").allocator;
 const arch = @import("../arch/arch.zig").current;
 const abi = @import("abi");
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const scheduler = @import("../proc/scheduler.zig");
 const Channel = @import("Channel.zig");
 const Socket = @import("Socket.zig");
@@ -20,7 +20,7 @@ kind: Kind,
 ref_count: std.atomic.Value(u32),
 id: abi.syscall.ObjectId,
 
-signal_lock: Spinlock = .init,
+signal_lock: IrqSpinlock = .init,
 signals: Signals,
 first_waiter: ?*Waiter = null,
 

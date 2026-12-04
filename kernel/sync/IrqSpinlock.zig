@@ -2,18 +2,18 @@ const std = @import("std");
 const options = @import("options");
 const arch = @import("../arch/arch.zig").current;
 const builtin = @import("builtin");
-const Spinlock = @This();
+const IrqSpinlock = @This();
 
 status: std.atomic.Value(Status),
 
-pub const init: Spinlock = .{ .status = .init(.unlocked) };
+pub const init: IrqSpinlock = .{ .status = .init(.unlocked) };
 
 const Status = enum(u8) {
     unlocked = 0,
     locked = 1,
 };
 
-pub fn tryLock(sl: *Spinlock) ?Lock {
+pub fn tryLock(sl: *IrqSpinlock) ?Lock {
     const int = arch.interrupt.popDisable();
 
     if (sl.status.cmpxchgStrong(.unlocked, .locked, .acquire, .monotonic) == null) {
@@ -27,7 +27,7 @@ pub fn tryLock(sl: *Spinlock) ?Lock {
     }
 }
 
-pub fn lock(sl: *Spinlock) Lock {
+pub fn lock(sl: *IrqSpinlock) Lock {
     while (true) {
         const int = arch.interrupt.popDisable();
         const result = sl.status.cmpxchgWeak(.unlocked, .locked, .acquire, .monotonic) orelse {
@@ -49,7 +49,7 @@ pub fn lock(sl: *Spinlock) Lock {
     }
 }
 
-pub fn lockNoPreserveInt(sl: *Spinlock) void {
+pub fn lockNoPreserveInt(sl: *IrqSpinlock) void {
     arch.interrupt.assertDisabled();
 
     while (true) {
@@ -63,14 +63,14 @@ pub fn lockNoPreserveInt(sl: *Spinlock) void {
     }
 }
 
-pub fn unlockNoPreserveInt(sl: *Spinlock) void {
-    std.debug.assert(!arch.interrupt.isEnabled());
+pub fn unlockNoPreserveInt(sl: *IrqSpinlock) void {
+    arch.interrupt.assertDisabled();
     std.debug.assert(sl.status.load(.monotonic) == .locked);
     sl.status.store(.unlocked, .release);
 }
 
 pub const Lock = struct {
-    sl: *Spinlock,
+    sl: *IrqSpinlock,
     int_enable: bool,
 
     pub fn unlock(l: Lock) void {

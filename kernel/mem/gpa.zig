@@ -1,7 +1,7 @@
 const std = @import("std");
 const mem = @import("memory.zig");
 const pmm = @import("pmm.zig");
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const assert = std.debug.assert;
 
 const max_alloc = mem.page_size / 4;
@@ -31,7 +31,7 @@ const Header = extern struct {
 };
 
 const SizeBucket = struct {
-    lock: Spinlock = .init,
+    lock: IrqSpinlock = .init,
     first_free_page: pmm.OptIndex = .none,
 };
 

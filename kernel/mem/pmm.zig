@@ -1,7 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const mem = @import("memory.zig");
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const boot_info = @import("../boot_info.zig");
 const assert = std.debug.assert;
 const debug = builtin.mode.runtimeSafety();
@@ -15,7 +15,7 @@ var largest_bump_alloc: u32 = 0;
 var init_free_ranges_buffer: [16][]mem.PhysPage = undefined;
 var init_free_ranges: std.ArrayList([]mem.PhysPage) = .initBuffer(&init_free_ranges_buffer);
 
-var spinlock: Spinlock = .init;
+var lock: IrqSpinlock = .init;
 var maybe_first_free: OptIndex = .none;
 
 pub fn init() void {
@@ -68,8 +68,8 @@ pub fn allocPage() !Index {
         }
     }
 
-    const lock = spinlock.lock();
-    defer lock.unlock();
+    const l = lock.lock();
+    defer l.unlock();
 
     if (maybe_first_free.unwrap()) |first_free| {
         const desc: *FreeDesc = @ptrCast(first_free.toDirectMap());
@@ -94,8 +94,8 @@ pub fn allocPageZeroed() !Index {
 }
 
 pub fn freePage(page: Index) void {
-    const lock = spinlock.lock();
-    defer lock.unlock();
+    const l = lock.lock();
+    defer l.unlock();
 
     const desc: *FreeDesc = @ptrCast(page.toDirectMap());
     if (debug and desc.magic == FreeDesc.magic_num) {

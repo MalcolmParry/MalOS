@@ -3,7 +3,6 @@ const mem = @import("../mem/memory.zig");
 const debug = @import("../debug.zig");
 const boot_info = @import("../boot_info.zig");
 const arch = @import("../arch/arch.zig").current;
-const Spinlock = @import("../sync/Spinlock.zig");
 const Object = @import("../object/Object.zig");
 const Process = @import("Process.zig");
 const gpa = @import("../mem/gpa.zig").allocator;

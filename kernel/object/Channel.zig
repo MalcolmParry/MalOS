@@ -3,13 +3,13 @@ const abi = @import("abi").syscall;
 const pmm = @import("../mem/pmm.zig");
 const mem = @import("../mem/memory.zig");
 const gpa = @import("../mem/gpa.zig").allocator;
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const Object = @import("Object.zig");
 const HandleTable = @import("../proc/HandleTable.zig");
 const Channel = @This();
 
 obj: Object,
-lock: Spinlock,
+lock: IrqSpinlock,
 end: u1,
 closed: bool,
 first_msg: ?*Message,

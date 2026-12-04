@@ -1,13 +1,13 @@
 const std = @import("std");
 const PerCpu = @import("../PerCpu.zig");
 const arch = @import("../arch/arch.zig").current;
-const Spinlock = @import("../sync/Spinlock.zig");
+const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const assert = std.debug.assert;
 const Thread = @import("Thread.zig");
 const boot_info = @import("../boot_info.zig");
 
 pub var idle_mask: PerCpu.Mask = .empty;
-pub var lock: Spinlock = .init;
+pub var lock: IrqSpinlock = .init;
 var first_sleeping: ?*Thread = null;
 var first_ready: ?*Thread = null;
 var last_ready: ?*Thread = null;
