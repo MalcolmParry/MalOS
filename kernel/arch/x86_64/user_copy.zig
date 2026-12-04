@@ -6,7 +6,6 @@ const assert = std.debug.assert;
 pub fn copyFromUser(noalias dst: []u8, noalias src: []allowzero const u8) bool {
     if (dst.len == 0) return true;
 
-    arch.interrupt.assertDisabled();
     assert(@intFromPtr(dst.ptr) >= arch.layout.min_kernel_addr);
     assert(dst.len == src.len);
 
@@ -35,7 +34,6 @@ pub fn copyFromUser(noalias dst: []u8, noalias src: []allowzero const u8) bool {
 pub fn copyToUser(noalias dst: []allowzero u8, noalias src: []const u8) bool {
     if (dst.len == 0) return true;
 
-    arch.interrupt.assertDisabled();
     assert(@intFromPtr(src.ptr) >= arch.layout.min_kernel_addr);
     assert(dst.len == src.len);
 

@@ -218,6 +218,8 @@ pub const State = extern struct {
     }
 
     pub fn restore(state: *align(1) const State) noreturn {
+        arch.interrupt.assertDisabled();
+
         asm volatile (
             \\ jmp %[nakedRestore:P]
             :

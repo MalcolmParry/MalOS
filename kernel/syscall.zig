@@ -653,7 +653,7 @@ fn processCreate(_: [7]usize, result: *[3]usize) abi.ProcessCreateError!void {
 }
 
 fn processTransferHandles(args: [7]usize, _: *[3]usize) abi.ProcessTransferHandlesError!void {
-    arch.interrupt.assertDisabled();
+    arch.interrupt.disable();
 
     const proc = Thread.current().proc.?;
     const other_obj = try getObj(args[1], .{ .transfer_to = true });

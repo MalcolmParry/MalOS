@@ -137,7 +137,7 @@ const PageFaultFlags = packed struct(u64) {
 };
 
 fn handler(state: *align(1) arch.cpu.State) callconv(.{ .x86_64_sysv = .{ .incoming_stack_alignment = 1 } }) noreturn {
-    std.debug.assert(!arch.interrupt.isEnabled());
+    arch.interrupt.assertDisabled();
 
     switch (state.int_code) {
         0...31 => handleException(state),
@@ -146,6 +146,8 @@ fn handler(state: *align(1) arch.cpu.State) callconv(.{ .x86_64_sysv = .{ .incom
             scheduler.preempt(state);
         },
         0x80 => {
+            arch.interrupt.enable();
+
             const args: [7]usize = .{
                 state.rax,
                 state.rdi,
@@ -186,6 +188,8 @@ fn handler(state: *align(1) arch.cpu.State) callconv(.{ .x86_64_sysv = .{ .incom
             state.rdi = result[1];
             state.rsi = result[2];
             state.rdx = result[3];
+
+            arch.interrupt.disable();
             state.restore();
         },
         apic.error_int_vec => apic.handleError(state),
