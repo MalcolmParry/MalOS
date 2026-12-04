@@ -44,8 +44,13 @@ pub fn sleepNs(ns: u64) void {
 }
 
 pub fn preempt(state: *align(1) arch.cpu.State) noreturn {
-    _ = lock.lock();
     const pc = PerCpu.get();
+    if (pc.thread.preempt_disable_count > 0) {
+        pc.thread.should_preempt = true;
+        state.restore();
+    }
+
+    _ = lock.lock();
     const now = arch.time.getBootNsOrdered();
     wakeSleeping(now);
 
@@ -98,9 +103,13 @@ pub fn scheduleLockHeld(next_state: Thread.State) bool {
 
     const next = chooseThread();
     next.state = .running;
-    if (next == last) return false;
-    prepareThreadSwitch(now, last, next);
+    if (next == last) {
+        const pc = PerCpu.get();
+        setPreemptionTimer(now, next == pc.thread.idle);
+        return false;
+    }
 
+    prepareThreadSwitch(now, last, next);
     const s = next.cpu_state.?;
     next.cpu_state = null;
     s.saveAndRestore(&last.cpu_state);

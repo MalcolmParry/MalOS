@@ -17,8 +17,8 @@ pub fn load(vmar: *Vmar, elf: []const u8) !Result {
     if (header.type != .EXEC) return error.NotSupported;
     if (header.entry >= arch.layout.max_user_addr) return error.BadElf;
 
-    const vmar_l = vmar.lock.lock();
-    defer vmar_l.unlock();
+    vmar.lock.lock();
+    defer vmar.lock.unlock();
 
     for (0..header.phnum) |i| {
         reader.seek = header.phoff + i * header.phentsize;

@@ -459,6 +459,30 @@ pub fn getPerCpu() *PerCpu {
     );
 }
 
+const per_cpu_gs_base_offset = @offsetOf(PerCpu, "arch_specific") + @offsetOf(arch.CpuLocal, "per_cpu");
+const preempt_counter_gs_base_offset = @offsetOf(PerCpu, "thread") + @offsetOf(Thread.CpuLocal, "preempt_disable_count") - per_cpu_gs_base_offset;
+pub fn disablePreemption() void {
+    asm volatile (
+        \\ incl %gs:%[offset:c]
+        :
+        : [offset] "i" (preempt_counter_gs_base_offset),
+        : .{ .memory = true });
+}
+
+pub fn enablePreemption() void {
+    const int = arch.interrupt.popDisable();
+    const pc = PerCpu.get();
+    std.debug.assert(pc.thread.preempt_disable_count != 0);
+    pc.thread.preempt_disable_count -= 1;
+
+    if (int and pc.thread.preempt_disable_count == 0 and pc.thread.should_preempt) {
+        pc.thread.should_preempt = false;
+        scheduler.schedule(.ready);
+    }
+
+    if (int) arch.interrupt.enable();
+}
+
 pub const msrs = struct {
     pub const gs_base = 0xc000_0101;
     pub const kernel_gs_base = 0xc000_0102;

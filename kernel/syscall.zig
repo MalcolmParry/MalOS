@@ -503,8 +503,8 @@ fn vmoGetSize(args: [7]usize, result: *[3]usize) abi.VmoGetSizeError!void {
     };
     defer obj.release();
     const vmo = obj.get(Vmo) orelse return error.BadHandleKind;
-    const l = vmo.lock.lock();
-    defer l.unlock();
+    vmo.lock.lock();
+    defer vmo.lock.unlock();
     result.* = .{ vmo.size, 0, 0 };
 }
 
@@ -539,10 +539,10 @@ fn vmarMap(args: [7]usize, result: *[3]usize) abi.VmarMapError!void {
     defer vmo_obj.release();
     const vmo = vmo_obj.get(Vmo) orelse return error.BadHandleKind;
 
-    const vmar_l = vmar.lock.lock();
-    defer vmar_l.unlock();
-    const vmo_l = vmo.lock.lock();
-    defer vmo_l.unlock();
+    vmar.lock.lock();
+    defer vmar.lock.unlock();
+    vmo.lock.lock();
+    defer vmo.lock.unlock();
 
     const vmar_page_offset = blk: switch (opts.placement) {
         .normal => vmar.findGapLocked(page_count, null) orelse return error.NoGap,

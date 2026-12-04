@@ -23,6 +23,9 @@ pub const spinWait = cpu.spinWait;
 pub const shutdownOtherCpus = apic.shutdownOtherCpus;
 pub const sendRescheduleIpi = apic.sendRescheduleIpi;
 
+pub const enablePreemption = cpu.enablePreemption;
+pub const disablePreemption = cpu.disablePreemption;
+
 pub const out = shared.arch.out;
 pub const outb = shared.arch.outb;
 pub const outw = shared.arch.outw;

@@ -52,6 +52,8 @@ pub const CpuLocal = struct {
     current: *Thread,
     idle: *Thread,
     last_stack: ?[]mem.Page = null,
+    preempt_disable_count: u32 = 0,
+    should_preempt: bool = false,
 };
 
 pub fn current() *Thread {

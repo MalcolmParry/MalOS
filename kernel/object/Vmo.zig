@@ -3,11 +3,11 @@ const mem = @import("../mem/memory.zig");
 const pmm = @import("../mem/pmm.zig");
 const gpa = @import("../mem/gpa.zig").allocator;
 const Object = @import("Object.zig");
-const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
+const Spinlock = @import("../sync/Spinlock.zig");
 const Vmo = @This();
 
 obj: Object,
-lock: IrqSpinlock,
+lock: Spinlock,
 size: usize,
 
 entries: [top_entries]pmm.OptIndex,
@@ -183,8 +183,8 @@ fn walkOrCreateLocked(vmo: *Vmo, page_offset: usize) ![]pmm.OptIndex {
 pub fn write(vmo: *Vmo, offset: usize, data: []const u8) !void {
     if (data.len == 0) return;
 
-    const l = vmo.lock.lock();
-    defer l.unlock();
+    vmo.lock.lock();
+    defer vmo.lock.unlock();
 
     const end = std.math.add(usize, offset, data.len) catch return error.OutOfRange;
     if (end > std.math.maxInt(usize) - mem.page_size) return error.OutOfRange;
@@ -218,8 +218,8 @@ pub fn write(vmo: *Vmo, offset: usize, data: []const u8) !void {
 pub fn read(vmo: *Vmo, offset: usize, buffer: []u8) !void {
     if (buffer.len == 0) return;
 
-    const l = vmo.lock.lock();
-    defer l.unlock();
+    vmo.lock.lock();
+    defer vmo.lock.unlock();
 
     const end = std.math.add(usize, offset, buffer.len) catch return error.OutOfRange;
     if (end > std.math.maxInt(usize) - mem.page_size) return error.OutOfRange;

@@ -2,13 +2,13 @@ const std = @import("std");
 const arch = @import("../arch/arch.zig").current;
 const mem = @import("../mem/memory.zig");
 const gpa = @import("../mem/gpa.zig").allocator;
-const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
+const Spinlock = @import("../sync/Spinlock.zig");
 const Vmo = @import("Vmo.zig");
 const Object = @import("Object.zig");
 const Vmar = @This();
 
 obj: Object,
-lock: IrqSpinlock,
+lock: Spinlock,
 page_table: *arch.paging.Table,
 first_region: ?*Region,
 
