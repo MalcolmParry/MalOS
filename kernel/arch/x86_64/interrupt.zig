@@ -186,19 +186,18 @@ fn handler(state: *align(1) arch.cpu.State) callconv(.{ .x86_64_sysv = .{ .incom
             state.rdi = result[1];
             state.rsi = result[2];
             state.rdx = result[3];
-            scheduler.preempt(state);
+            state.restore();
         },
         apic.error_int_vec => apic.handleError(state),
-        apic.reschedule_int_vec => { // reschedule
+        apic.reschedule_int_vec => {
             apic.eoi(0);
             scheduler.preempt(state);
         },
-        0xff => { // spurious interrupt
-            state.restore();
-        },
+        apic.spurious_int_vec => state.restore(),
         else => {
             std.log.warn("unknown interrupt\n{f}", .{state});
-            arch.spinWait();
+            apic.eoi(0);
+            state.restore();
         },
     }
 }

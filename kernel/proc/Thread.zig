@@ -179,7 +179,7 @@ pub fn exitCurrent() noreturn {
 
     const s = next.cpu_state.?;
     next.cpu_state = null;
-    s.restore();
+    s.restoreAndUnlock();
 }
 
 const ThreadFn = fn (arg: usize) callconv(arch.cpu.thread_callconv) noreturn;

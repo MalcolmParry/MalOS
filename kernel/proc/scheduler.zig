@@ -61,7 +61,7 @@ pub fn preempt(state: *align(1) arch.cpu.State) noreturn {
 
     const s = next.cpu_state.?;
     next.cpu_state = null;
-    s.restore();
+    s.restoreAndUnlock();
 }
 
 pub fn schedule(next_state: Thread.State) void {

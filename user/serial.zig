@@ -25,7 +25,7 @@ pub fn main() !void {
 
     const port = try lib.syscall.portCreate();
     try lib.syscall.objectWaitAsync(lib.klog, port, .{ .readable = true }, 0);
-    try lib.syscall.objectWaitAsync(lib.parent_channel, port, .{ .readable = true }, 1);
+    try lib.syscall.objectWaitAsync(lib.parent_channel, port, .{ .readable = true, .peer_closed = true }, 1);
 
     while (true) {
         var packet: abi.syscall.PortPacket = undefined;

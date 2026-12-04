@@ -174,8 +174,6 @@ pub const State = extern struct {
     // TODO: fix nmi after swapgs
     fn nakedRestore() callconv(.naked) noreturn {
         asm volatile (
-            \\ movb $0, %[lock:P](%rip)
-            \\
             \\ popq %rbp
             \\ popq %rax
             \\ popq %rbx
@@ -204,13 +202,28 @@ pub const State = extern struct {
     }
 
     // assumes task list lock is held
+    pub fn restoreAndUnlock(state: *align(1) const State) noreturn {
+        std.debug.assert(scheduler.lock.status.load(.monotonic) == .locked);
+
+        asm volatile (
+            \\ movb $0, %[lock:P](%rip)
+            \\ jmp %[nakedRestore:P]
+            :
+            : [state] "{rsp}" (state),
+              [lock] "i" (&scheduler.lock.status.raw),
+              [nakedRestore] "i" (&nakedRestore),
+            : .{ .memory = true });
+
+        unreachable;
+    }
+
     pub fn restore(state: *align(1) const State) noreturn {
         asm volatile (
             \\ jmp %[nakedRestore:P]
             :
             : [state] "{rsp}" (state),
               [nakedRestore] "i" (&nakedRestore),
-        );
+            : .{ .memory = true });
 
         unreachable;
     }
@@ -218,6 +231,8 @@ pub const State = extern struct {
     // assumes task list lock is held
     // assumes interrupts are disabled
     pub fn saveAndRestore(new: *align(1) const State, old: *?*align(1) State) void {
+        std.debug.assert(scheduler.lock.status.load(.monotonic) == .locked);
+
         asm volatile (
             \\ mov %rsp, %rcx
             \\
@@ -234,11 +249,13 @@ pub const State = extern struct {
             \\
             \\ mov %rsp, (%rax)
             \\ mov %rbx, %rsp
+            \\ movb $0, %[lock:P](%rip)
             \\ jmp %[nakedRestore:P]
             \\ 1:
             :
             : [old] "{rax}" (old),
               [new_base] "{rbx}" (new),
+              [lock] "i" (&scheduler.lock.status.raw),
               [nakedRestore] "i" (&nakedRestore),
             : .{
               // zig fmt: off
