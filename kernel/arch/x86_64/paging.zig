@@ -5,6 +5,9 @@ const pmm = @import("../../mem/pmm.zig");
 const arch = @import("x86_64.zig");
 const boot_info = @import("../../boot_info.zig");
 const virt_layout = @import("../../mem/virt_layout.zig");
+const apic = @import("apic.zig");
+const Spinlock = @import("../../sync/Spinlock.zig");
+const PerCpu = @import("../../PerCpu.zig");
 const Vmo = @import("../../object/Vmo.zig");
 
 pub const Entry = packed struct(u64) {
@@ -145,8 +148,6 @@ pub fn mapVmoLocked(l4: *Table, vmo: *Vmo, vmo_first_page: usize, first_page: us
     std.debug.assert(flags.user);
 
     var mapped: usize = 0;
-    errdefer unmap(l4, first_page, mapped);
-
     var l1: *Table = undefined;
     while (mapped < page_count) : (mapped += 1) {
         const page_index = first_page + mapped;
@@ -158,7 +159,7 @@ pub fn mapVmoLocked(l4: *Table, vmo: *Vmo, vmo_first_page: usize, first_page: us
 
         std.debug.assert(!l1.entries[il1].present);
         l1.entries[il1] = .{
-            .present = true,
+            .present = false,
             .writable = flags.writable and phys_index != null,
             .user = true,
             .write_through = flags.cache_mode == .write_through,
@@ -168,6 +169,16 @@ pub fn mapVmoLocked(l4: *Table, vmo: *Vmo, vmo_first_page: usize, first_page: us
             .address = @backingInt(phys_index orelse pmm.zeroPage()),
             .disable_execute = !flags.executable,
         };
+    }
+
+    mapped = 0;
+    while (mapped < page_count) : (mapped += 1) {
+        const page_index = first_page + mapped;
+        const il1 = page_index & 0x1ff;
+        if (mapped == 0 or il1 == 0)
+            l1 = walk(l4, page_index);
+
+        l1.entries[il1].present = true;
     }
 }
 
@@ -181,11 +192,14 @@ pub fn unmap(l4: *Table, first_page: usize, page_count: usize) void {
 
         std.debug.assert(l1.entries[il1].present);
         l1.entries[il1] = .blank;
-        invalidatePage(@ptrFromInt(page_index * mem.page_size));
     }
 }
 
-pub fn mapPage(table: *Table, level: Table.Level, virt: *allowzero mem.Page, phys: pmm.Index, page_flags: mem.PageFlags) !void {
+pub fn mapPage(table: *Table, virt: *allowzero mem.Page, phys: pmm.Index, page_flags: mem.PageFlags) !void {
+    try mapPageAnyLevel(table, .l4, virt, phys, page_flags);
+}
+
+fn mapPageAnyLevel(table: *Table, level: Table.Level, virt: *allowzero mem.Page, phys: pmm.Index, page_flags: mem.PageFlags) !void {
     const indices = getIndicesFromVirtAddr(@intFromPtr(virt));
 
     var cur = table;
@@ -262,52 +276,6 @@ pub fn allocAndMap(virt: []mem.Page, flags: mem.PageFlags) !void {
 
         l1.entries[il1].present = true;
     }
-}
-
-pub fn getPhysFromVirt(l4: *Table, virt: *mem.Page) *mem.PhysPage {
-    const indices = getIndicesFromVirtAddr(@intFromPtr(virt));
-
-    const l3 = l4.entries[indices[3]].getLowerSafe() orelse @panic("not mapped");
-    const l2 = l3.entries[indices[2]].getLowerSafe() orelse @panic("not mapped");
-    const l1 = l2.entries[indices[1]].getLowerSafe() orelse @panic("not mapped");
-    const l1_ent = l1.entries[indices[0]];
-    if (!l1_ent.present) @panic("not mapped");
-    return l1_ent.getPhysAddr();
-}
-
-pub fn isAvailable(l4: *Table, virt: *mem.Page) bool {
-    const indices = getIndicesFromVirtAddr(@intFromPtr(virt));
-
-    const l3 = l4.entries[indices[3]].getLowerSafe() orelse return true;
-    const l2 = l3.entries[indices[2]].getLowerSafe() orelse return true;
-    const l2_ent = &l2.entries[indices[1]];
-    if (!l2_ent.present) return true;
-    if (l2_ent.huge) return false;
-
-    const l1 = l2_ent.getLower();
-    return !l1.entries[indices[0]].present;
-}
-
-pub fn isRegionAvailable(l4: *Table, region: []mem.Page) bool {
-    for (region) |*page| {
-        if (!isAvailable(l4, page)) return false;
-    }
-
-    return true;
-}
-
-pub fn clearEntry(l4: *Table, virt: *mem.Page) void {
-    const indices = getIndicesFromVirtAddr(@intFromPtr(virt));
-
-    const l3 = l4.entries[indices[3]].getLowerSafe() orelse @panic("not mapped");
-    const l2 = l3.entries[indices[2]].getLowerSafe() orelse @panic("not mapped");
-    const l2_ent = &l2.entries[indices[1]];
-    if (!l2_ent.present) @panic("not mapped");
-    if (l2_ent.huge) @panic("cant clear huge page entry");
-
-    const l1 = l2_ent.getLower();
-    l1.entries[indices[0]] = .blank;
-    invalidatePage(virt);
 }
 
 pub fn getIndicesFromVirtAddr(addr: usize) [4]Table.Index {
@@ -468,7 +436,7 @@ pub fn init() void {
             const phys: *mem.PhysPage = @ptrFromInt(@intFromPtr(page) - mem.kernel_virt_base);
             std.debug.assert(@intFromPtr(phys) < 4096 * 512 * 512);
 
-            mapPage(&l2_kernel_table, .l2, page, .fromPtr(phys), region.flags) catch @panic("failed to map kernel");
+            mapPageAnyLevel(&l2_kernel_table, .l2, page, .fromPtr(phys), region.flags) catch @panic("failed to map kernel");
         }
     }
 
@@ -543,14 +511,94 @@ pub fn getGlobalKernelTable() *Table {
     return @ptrFromInt(@intFromPtr(&l4_table) - mem.kernel_virt_base + mem.direct_map_base);
 }
 
-// TODO: when i get multiple cores i need to change this
-/// only applies to this core
-pub fn invalidatePage(page: *mem.Page) void {
+pub fn tlbFlushSingleLocal(addr: usize) void {
     asm volatile (
         \\invlpg (%[addr])
         :
-        : [addr] "r" (page),
+        : [addr] "r" (addr),
         : .{ .memory = true });
+}
+
+pub fn tlbFlushLocal(range: []mem.Page) void {
+    if (range.len >= 32 and @intFromPtr(range.ptr + range.len) <= arch.layout.max_user_addr) {
+        asm volatile (
+            \\ mov %cr3, %rax
+            \\ mov %rax, %cr3
+            ::: .{ .rax = true, .memory = true });
+
+        return;
+    }
+
+    for (range) |*page| tlbFlushSingleLocal(@intFromPtr(page));
+}
+
+pub const TlbShootdownQueue = struct {
+    read_index: std.atomic.Value(u64) align(std.atomic.cache_line) = .init(0),
+    write_index: std.atomic.Value(u64) align(std.atomic.cache_line) = .init(0),
+    write_lock: Spinlock = .init,
+    buffer: [16]Shootdown = undefined,
+
+    pub const Shootdown = struct {
+        range: []mem.Page,
+    };
+};
+
+pub fn tlbFlush(range: []mem.Page, cpu_mask: PerCpu.UnorderedMask) void {
+    const int = arch.interrupt.popDisable();
+    defer if (int) arch.interrupt.enable();
+    tlbFlushLocal(range);
+
+    var iter = cpu_mask;
+    iter.unset(PerCpu.get().id);
+    const actual_mask = iter;
+    var wait_indices: [PerCpu.max_cpus]u64 = undefined;
+
+    while (iter.findFirstSet()) |cpu| {
+        const queue = &PerCpu.cpus[cpu].?.arch_specific.shootdown_queue;
+        queue.write_lock.lockNoPreserveInt();
+
+        const i = queue.write_index.load(.monotonic);
+        if (queue.read_index.load(.acquire) + queue.buffer.len == i) {
+            queue.write_lock.unlockNoPreserveInt();
+            tlbFlushOwnQueue();
+            std.atomic.spinLoopHint();
+            continue;
+        }
+
+        wait_indices[cpu] = i + 1;
+        queue.buffer[i % queue.buffer.len] = .{ .range = range };
+        queue.write_index.store(i + 1, .release);
+        queue.write_lock.unlockNoPreserveInt();
+
+        apic.sendIpi(@intCast(cpu), apic.tlb_shootdown_int_vec);
+        iter.unset(cpu);
+    }
+
+    iter = actual_mask;
+    while (iter.findFirstSet()) |cpu| {
+        const queue = &PerCpu.cpus[cpu].?.arch_specific.shootdown_queue;
+        if (queue.read_index.load(.acquire) >= wait_indices[cpu]) {
+            iter.unset(cpu);
+            continue;
+        }
+
+        tlbFlushOwnQueue();
+        std.atomic.spinLoopHint();
+    }
+}
+
+pub fn tlbFlushOwnQueue() void {
+    arch.interrupt.assertDisabled();
+    const queue = &PerCpu.get().arch_specific.shootdown_queue;
+    const write_index = queue.write_index.load(.acquire);
+    var read_index = queue.read_index.load(.monotonic);
+
+    while (read_index < write_index) {
+        const entry = queue.buffer[read_index % queue.buffer.len];
+        tlbFlushLocal(entry.range);
+        read_index += 1;
+        queue.read_index.store(read_index, .release);
+    }
 }
 
 fn getCr3() u64 {

@@ -142,6 +142,6 @@ pub fn setIoMap(indices: [2]pmm.Index) void {
 
         if (entry.* == new) continue;
         entry.* = new;
-        arch.paging.invalidatePage(&cpu_local.io_map[i]);
+        arch.paging.tlbFlushSingleLocal(@intFromPtr(&cpu_local.io_map[i]));
     }
 }

@@ -63,6 +63,7 @@ pub const CpuLocal = struct {
     apic_id: u8,
     per_cpu: *PerCpu,
     gdt: gdt.CpuLocal,
+    shootdown_queue: paging.TlbShootdownQueue = .{},
 };
 
 pub fn kernelEntry() callconv(.{ .x86_64_sysv = .{} }) noreturn {

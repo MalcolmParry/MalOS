@@ -192,6 +192,11 @@ fn handler(state: *align(1) arch.cpu.State) callconv(.{ .x86_64_sysv = .{ .incom
             arch.interrupt.disable();
             state.restore();
         },
+        apic.tlb_shootdown_int_vec => {
+            arch.paging.tlbFlushOwnQueue();
+            apic.eoi(0);
+            state.restore();
+        },
         apic.error_int_vec => apic.handleError(state),
         apic.reschedule_int_vec => {
             apic.eoi(0);

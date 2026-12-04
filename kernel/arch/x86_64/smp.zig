@@ -25,7 +25,7 @@ pub fn init() !void {
 
     const ap_page_table = try arch.paging.createTable();
     if (ap_page_table.physPage().toAddr() > std.math.maxInt(u32)) @panic("ap page table cant fit in u32");
-    try arch.paging.mapPage(ap_page_table, .l4, @ptrCast(ap_trampoline_phys_page.toPtr()), ap_trampoline_phys_page, .{
+    try arch.paging.mapPage(ap_page_table, @ptrCast(ap_trampoline_phys_page.toPtr()), ap_trampoline_phys_page, .{
         .cache_mode = .full,
         .executable = true,
         .global = false,
