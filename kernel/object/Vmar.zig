@@ -14,7 +14,13 @@ first_region: ?*Region,
 
 pub const Region = struct {
     next: ?*Region,
+
+    prev_in_vmo: ?*Region,
+    next_in_vmo: ?*Region,
+
+    vmar: *Vmar,
     vmo: *Vmo,
+    vmo_first_page: usize,
     first_page: usize,
     page_len: usize,
     flags: Flags,
@@ -49,7 +55,22 @@ pub fn destroy(vmar: *Vmar) void {
     var maybe_region = vmar.first_region;
     while (maybe_region) |region| {
         maybe_region = region.next;
-        region.vmo.obj.release();
+        const vmo = region.vmo;
+
+        {
+            vmo.lock.lock();
+            defer vmo.lock.unlock();
+
+            if (region.prev_in_vmo) |prev| {
+                prev.next_in_vmo = region.next_in_vmo;
+            } else {
+                vmo.first_mapping = region.next_in_vmo;
+            }
+
+            if (region.next_in_vmo) |next| next.prev_in_vmo = region.prev_in_vmo;
+        }
+
+        vmo.obj.release();
         gpa.destroy(region);
     }
 
@@ -117,11 +138,22 @@ pub fn mapLocked(vmar: *Vmar, vmo: *Vmo, vmo_first_page: usize, first_page: usiz
     vmo.obj.acquire();
     region.* = .{
         .next = maybe_next,
+
+        .prev_in_vmo = null,
+        .next_in_vmo = vmo.first_mapping,
+
+        .vmar = vmar,
         .vmo = vmo,
+        .vmo_first_page = vmo_first_page,
         .first_page = first_page,
         .page_len = page_count,
         .flags = flags,
     };
+
+    if (vmo.first_mapping) |next| {
+        next.prev_in_vmo = region;
+    }
+    vmo.first_mapping = region;
 
     if (maybe_prev) |prev| {
         prev.next = region;

@@ -132,6 +132,17 @@ pub fn walk(l4: *Table, page_index: usize) *Table {
     return l1;
 }
 
+pub fn safeWalk(l4: *Table, page_index: usize) ?*Table {
+    const il2 = (page_index >> 9) & 0x1ff;
+    const il3 = (page_index >> 18) & 0x1ff;
+    const il4 = (page_index >> 27) & 0x1ff;
+
+    const l3 = l4.entries[il4].getLowerSafe() orelse return null;
+    const l2 = l3.entries[il3].getLowerSafe() orelse return null;
+    const l1 = l2.entries[il2].getLowerSafe() orelse return null;
+    return l1;
+}
+
 fn walkOrCreate(l4: *Table, page_index: usize) !*Table {
     const il2 = (page_index >> 9) & 0x1ff;
     const il3 = (page_index >> 18) & 0x1ff;
@@ -179,6 +190,35 @@ pub fn mapVmoLocked(l4: *Table, vmo: *Vmo, vmo_first_page: usize, first_page: us
             l1 = walk(l4, page_index);
 
         l1.entries[il1].present = true;
+    }
+}
+
+pub fn remapVmoLocked(l4: *Table, vmo: *Vmo, vmo_first_page: usize, first_page: usize, page_count: usize, flags: mem.PageFlags) void {
+    std.debug.assert(!flags.global);
+    std.debug.assert(flags.user);
+
+    var mapped: usize = 0;
+    var l1: *Table = undefined;
+    while (mapped < page_count) : (mapped += 1) {
+        const page_index = first_page + mapped;
+        const il1 = page_index & 0x1ff;
+        if (mapped == 0 or il1 == 0)
+            l1 = walk(l4, page_index);
+
+        const phys_index = vmo.getPhysLocked(vmo_first_page + mapped);
+
+        std.debug.assert(l1.entries[il1].present);
+        l1.entries[il1] = .{
+            .present = true,
+            .writable = flags.writable and phys_index != null,
+            .user = true,
+            .write_through = flags.cache_mode == .write_through,
+            .disable_cache = flags.cache_mode == .disabled,
+            .huge = false,
+            .global = false,
+            .address = @backingInt(phys_index orelse pmm.zeroPage()),
+            .disable_execute = !flags.executable,
+        };
     }
 }
 
@@ -276,6 +316,26 @@ pub fn allocAndMap(virt: []mem.Page, flags: mem.PageFlags) !void {
 
         l1.entries[il1].present = true;
     }
+}
+
+pub fn getEntry(l4: *Table, page_index: usize) ?mem.PageFlags {
+    const il1 = page_index & 0x1ff;
+    const l1 = safeWalk(l4, page_index) orelse return null;
+    const entry = l1.entries[il1];
+    if (!entry.present) return null;
+
+    return .{
+        .executable = !entry.disable_execute,
+        .global = entry.global,
+        .writable = entry.writable,
+        .user = entry.user,
+        .cache_mode = if (entry.disable_cache)
+            .disabled
+        else if (entry.write_through)
+            .write_through
+        else
+            .full,
+    };
 }
 
 pub fn getIndicesFromVirtAddr(addr: usize) [4]Table.Index {
@@ -519,7 +579,7 @@ pub fn tlbFlushSingleLocal(addr: usize) void {
         : .{ .memory = true });
 }
 
-pub fn tlbFlushLocal(range: []mem.Page) void {
+pub fn tlbFlushLocal(range: []allowzero mem.Page) void {
     if (range.len >= 32 and @intFromPtr(range.ptr + range.len) <= arch.layout.max_user_addr) {
         asm volatile (
             \\ mov %cr3, %rax
@@ -539,11 +599,11 @@ pub const TlbShootdownQueue = struct {
     buffer: [16]Shootdown = undefined,
 
     pub const Shootdown = struct {
-        range: []mem.Page,
+        range: []allowzero mem.Page,
     };
 };
 
-pub fn tlbFlush(range: []mem.Page, cpu_mask: PerCpu.UnorderedMask) void {
+pub fn tlbFlush(range: []allowzero mem.Page, cpu_mask: PerCpu.UnorderedMask) void {
     const int = arch.interrupt.popDisable();
     defer if (int) arch.interrupt.enable();
     tlbFlushLocal(range);

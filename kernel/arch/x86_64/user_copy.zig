@@ -68,18 +68,13 @@ fn memcpyNoFault() callconv(.naked) void {
     );
 }
 
-pub fn maybeHandleFault(state: *align(1) arch.cpu.State) bool {
-    if (state.rip != @intFromPtr(&memcpy_fault_ip)) return false;
-
-    const cr2: usize = asm volatile (
-        \\mov %%cr2, %[out]
-        : [out] "=r" (-> usize),
-    );
-    if (cr2 >= arch.layout.min_kernel_addr) return false;
+pub fn maybeHandleFault(state: *align(1) arch.cpu.State, fault_addr: usize) void {
+    if (state.rip != @intFromPtr(&memcpy_fault_ip)) return;
+    if (fault_addr >= arch.layout.max_user_addr) return;
 
     state.rax = 0;
     state.rip = state.rdx;
-    return true;
+    state.restore();
 }
 
 extern const memcpy_fault_ip: anyopaque;

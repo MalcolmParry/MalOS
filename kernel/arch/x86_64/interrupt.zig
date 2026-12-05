@@ -9,6 +9,7 @@ const Thread = @import("../../proc/Thread.zig");
 const syscall = @import("../../syscall.zig");
 const abi = @import("abi").syscall;
 const user_copy = @import("user_copy.zig");
+const KLog = @import("../../object/KLog.zig");
 const PerCpu = @import("../../PerCpu.zig");
 
 const debug = switch (builtin.mode) {
@@ -136,7 +137,7 @@ const PageFaultFlags = packed struct(u64) {
     unused: u59,
 };
 
-fn handler(state: *align(1) arch.cpu.State) callconv(.{ .x86_64_sysv = .{ .incoming_stack_alignment = 1 } }) noreturn {
+fn handler(state: *align(1) arch.cpu.State) callconv(.{ .x86_64_sysv = .{} }) noreturn {
     arch.interrupt.assertDisabled();
 
     switch (state.int_code) {
@@ -213,13 +214,24 @@ fn handler(state: *align(1) arch.cpu.State) callconv(.{ .x86_64_sysv = .{ .incom
 
 fn handleException(state: *align(1) arch.cpu.State) noreturn {
     switch (state.int_code) {
-        0x0e => if (user_copy.maybeHandleFault(state)) state.restore(),
+        0x0e => {
+            const fault_addr = asm volatile (
+                \\ mov %%cr2, %[out]
+                : [out] "=r" (-> usize),
+            );
+
+            if (fault_addr < arch.layout.max_user_addr) if (maybeHandleUserPageFault(state, fault_addr)) state.restore();
+            // TODO: add exceptions
+        },
         0x02 => if (apic.shutting_down.load(.monotonic) > 0) {
             _ = apic.shutting_down.fetchAdd(1, .release);
             arch.spinWait();
         },
         else => {},
     }
+
+    arch.shutdownOtherCpus();
+    KLog.reclaim();
 
     std.log.err("{f}", .{state});
 
@@ -270,6 +282,35 @@ fn handleException(state: *align(1) arch.cpu.State) noreturn {
     arch.spinWait();
 }
 
+fn maybeHandleUserPageFault(state: *align(1) arch.cpu.State, fault_addr: usize) bool {
+    const flags: PageFaultFlags = @bitCast(state.error_code);
+
+    blk: {
+        const vmar = Thread.current().proc.?.vmar;
+        vmar.lock.lock();
+        defer vmar.lock.unlock();
+
+        const region = vmar.findLocked(fault_addr / mem.page_size) orelse break :blk;
+        if (flags.write_fault and !region.flags.w or flags.instruction_fetch_fault and !region.flags.x) break :blk;
+        const region_page_offset = fault_addr / mem.page_size - region.first_page;
+        const vmo_page_offset = region_page_offset + region.vmo_first_page;
+
+        const vmo = region.vmo;
+        vmo.lock.lock();
+        defer vmo.lock.unlock();
+
+        region.vmo.commitLocked(vmo_page_offset, 1) catch {
+            // TODO: add exceptions
+            @panic("oom");
+        };
+
+        return true;
+    }
+
+    user_copy.maybeHandleFault(state, fault_addr);
+    return false;
+}
+
 // TODO: fix nmi before swapgs
 fn commonStub() callconv(.naked) void {
     asm volatile (
@@ -297,6 +338,8 @@ fn commonStub() callconv(.naked) void {
         \\ cld
         \\ xor %ebp, %ebp
         \\ movq %rsp, %rdi // 1st arg in rdi
+        \\ andq $~15, %rsp
+        \\ pushq $0
         \\ jmp %[handler:P]
         :
         : [handler] "i" (&handler),

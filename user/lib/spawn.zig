@@ -68,7 +68,7 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
 
     const load_elf_result = try loadElf(vmar, info.elf);
 
-    const stack_size = 32 * 1024;
+    const stack_size = 2 * 1024 * 1024;
     const stack_vmo = try lib.syscall.vmoCreate(stack_size);
     defer lib.syscall.handleClose(stack_vmo) catch unreachable;
     const stack = try lib.syscall.vmarMap(vmar, 0, stack_vmo, 0, stack_size, .{ .perm = .rw });

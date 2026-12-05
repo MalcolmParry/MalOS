@@ -558,7 +558,6 @@ fn vmarMap(args: [7]usize, result: *[3]usize) abi.VmarMapError!void {
         _ => unreachable,
     };
 
-    if (rights.write) try vmo.commitLocked(vmo_page_offset, page_count);
     try vmar.mapLocked(vmo, vmo_page_offset, vmar_page_offset, page_count, .{
         .w = rights.write,
         .x = rights.exec,

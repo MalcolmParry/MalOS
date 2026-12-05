@@ -44,13 +44,16 @@ pub fn sleepNs(ns: u64) void {
 }
 
 pub fn preempt(state: *align(1) arch.cpu.State) noreturn {
+    arch.interrupt.disable();
     const pc = PerCpu.get();
     if (pc.thread.preempt_disable_count > 0) {
         pc.thread.should_preempt = true;
         state.restore();
     }
 
-    _ = lock.lock();
+    pc.thread.should_preempt = false;
+    lock.lockNoPreserveInt();
+
     const now = arch.time.getBootNsOrdered();
     wakeSleeping(now);
 

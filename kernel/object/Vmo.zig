@@ -1,9 +1,11 @@
 const std = @import("std");
+const arch = @import("../arch/arch.zig").current;
 const mem = @import("../mem/memory.zig");
 const pmm = @import("../mem/pmm.zig");
 const gpa = @import("../mem/gpa.zig").allocator;
 const Object = @import("Object.zig");
 const Spinlock = @import("../sync/Spinlock.zig");
+const Vmar = @import("Vmar.zig");
 const Vmo = @This();
 
 obj: Object,
@@ -12,6 +14,8 @@ size: usize,
 
 entries: [top_entries]pmm.OptIndex,
 tree_level: usize,
+
+first_mapping: ?*Vmar.Region,
 
 const top_entries = 4;
 const level_entries = mem.page_size / @sizeOf(pmm.OptIndex);
@@ -36,6 +40,7 @@ pub fn create(size: usize) !*Vmo {
         .size = size,
         .entries = @splat(.none),
         .tree_level = 0,
+        .first_mapping = null,
     };
 
     return vmo;
@@ -89,6 +94,7 @@ pub fn freeNodes(entry: pmm.Index, level: usize) void {
 
 pub fn destroy(vmo: *Vmo) void {
     std.debug.assert(vmo.obj.ref_count.load(.monotonic) == 0);
+    std.debug.assert(vmo.first_mapping == null);
 
     for (&vmo.entries) |top| {
         if (top.unwrap()) |x| destroyEntry(x, vmo.tree_level);
@@ -258,6 +264,28 @@ pub fn commitLocked(vmo: *Vmo, first_page: usize, page_count: usize) !void {
 
         if (leaf[index] != .none) continue;
         leaf[index] = .wrap(try pmm.allocPageZeroed());
+    }
+
+    var maybe_mapping = vmo.first_mapping;
+    while (maybe_mapping) |mapping| {
+        maybe_mapping = mapping.next_in_vmo;
+
+        const range = @as([*]allowzero mem.Page, @ptrFromInt(mapping.first_page * mem.page_size))[0..mapping.page_len];
+        arch.paging.unmap(mapping.vmar.page_table, mapping.first_page, mapping.page_len);
+        arch.paging.tlbFlush(range, .{ .mask = (@as(u64, 1) << @intCast(@import("../PerCpu.zig").cpu_count)) - 1 });
+    }
+
+    maybe_mapping = vmo.first_mapping;
+    while (maybe_mapping) |mapping| {
+        maybe_mapping = mapping.next_in_vmo;
+
+        arch.paging.mapVmoLocked(mapping.vmar.page_table, vmo, mapping.vmo_first_page, mapping.first_page, mapping.page_len, .{
+            .global = false,
+            .user = true,
+            .executable = mapping.flags.x,
+            .cache_mode = .full,
+            .writable = mapping.flags.w,
+        }) catch unreachable;
     }
 }
 
