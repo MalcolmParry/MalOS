@@ -90,6 +90,9 @@ pub const PerProcess = struct {
 };
 
 pub fn prepareThreadSwitch(new: *Thread, maybe_old: ?*Thread) void {
+    const pc = PerCpu.get();
+
+    const old_proc = if (maybe_old) |old| old.proc else null;
     if (new != maybe_old) {
         const stack = new.stack.?;
         gdt.setKernelStackPtr(@intFromPtr(stack.ptr + stack.len));
@@ -98,12 +101,15 @@ pub fn prepareThreadSwitch(new: *Thread, maybe_old: ?*Thread) void {
             old.arch_specific.simd_state.save();
         new.arch_specific.simd_state.load();
 
-        const proc = new.proc orelse {
-            arch.paging.getGlobalKernelTable().use();
-            return;
-        };
-
-        proc.as.table.use();
+        if (new.proc != old_proc) {
+            if (old_proc) |proc| _ = proc.as.cpu_mask.unset(pc.id, .monotonic);
+            if (new.proc) |proc| {
+                _ = proc.as.cpu_mask.set(pc.id, .monotonic);
+                proc.as.table.use();
+            } else {
+                arch.paging.getGlobalKernelTable().use();
+            }
+        }
     }
 
     if (new.proc) |proc| {

@@ -158,6 +158,7 @@ pub fn exitCurrent() noreturn {
     if (thread.proc) |proc| {
         thread.proc = null;
         _ = proc.running_cpu_mask.unset(pc.id, .monotonic);
+        _ = proc.as.cpu_mask.unset(pc.id, .monotonic);
         l.unlock();
         proc.unlinkLiveThread(thread);
         proc.obj.release();

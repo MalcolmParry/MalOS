@@ -261,6 +261,7 @@ pub fn commitLocked(vmo: *Vmo, first_page: usize, page_count: usize) !void {
     defer blk: {
         if (first_committed > last_committed) break :blk;
 
+        var flusher: arch.paging.TlbFlusher = .{};
         var maybe_mapping = vmo.first_mapping;
         while (maybe_mapping) |mapping| {
             maybe_mapping = mapping.next_in_vmo;
@@ -272,15 +273,18 @@ pub fn commitLocked(vmo: *Vmo, first_page: usize, page_count: usize) !void {
             const count = end_vmo_page - start_vmo_page;
             const range = @as([*]allowzero mem.Page, @ptrFromInt(start * mem.page_size))[0..count];
 
+            const as = mapping.vmar.as;
             {
-                const as = mapping.vmar.as;
                 as.lock.lock();
                 defer as.lock.unlock();
                 arch.paging.unmap(as.table, start, count);
             }
 
-            arch.paging.tlbFlush(range, .{ .mask = (@as(u64, 1) << @intCast(@import("../PerCpu.zig").cpu_count)) - 1 });
+            arch.cpu.memoryBarrier();
+            flusher.addRange(range, as.cpu_mask.load(.monotonic));
         }
+
+        flusher.flush();
     }
 
     var leaf: []pmm.OptIndex = undefined;

@@ -5,6 +5,7 @@ const gpa = @import("../mem/gpa.zig").allocator;
 const Spinlock = @import("../sync/Spinlock.zig");
 const Vmo = @import("Vmo.zig");
 const Object = @import("Object.zig");
+const PerCpu = @import("../PerCpu.zig");
 const Vmar = @This();
 
 obj: Object,
@@ -15,6 +16,7 @@ first_region: ?*Region,
 pub const AddressSpace = struct {
     lock: Spinlock,
     table: *arch.paging.Table,
+    cpu_mask: PerCpu.Mask,
     root_vmar: Vmar,
 
     pub fn create() !*AddressSpace {
@@ -25,6 +27,7 @@ pub const AddressSpace = struct {
         as.* = .{
             .lock = .init,
             .table = table,
+            .cpu_mask = .empty,
             .root_vmar = .{
                 .obj = .{
                     .kind = .vmar,

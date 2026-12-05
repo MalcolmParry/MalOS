@@ -74,9 +74,7 @@ pub const Table = extern struct {
     }
 
     pub fn use(table: *Table) void {
-        const new: u64 = table.physPage().toAddr();
-        const old = getCr3();
-        if (new != old) setCr3(new);
+        setCr3(table.physPage().toAddr());
     }
 
     pub fn physPage(table: *Table) pmm.Index {
@@ -572,49 +570,66 @@ pub const TlbShootdownQueue = struct {
     };
 };
 
-pub fn tlbFlush(range: []allowzero mem.Page, cpu_mask: PerCpu.UnorderedMask) void {
-    const int = arch.interrupt.popDisable();
-    defer if (int) arch.interrupt.enable();
-    tlbFlushLocal(range);
+pub const TlbFlusher = struct {
+    to_flush: PerCpu.UnorderedMask = .empty,
+    wait_indices: [PerCpu.max_cpus]u64 = undefined,
 
-    var iter = cpu_mask;
-    iter.unset(PerCpu.get().id);
-    const actual_mask = iter;
-    var wait_indices: [PerCpu.max_cpus]u64 = undefined;
+    pub fn addRange(flusher: *TlbFlusher, range: []allowzero mem.Page, cpu_mask: PerCpu.UnorderedMask) void {
+        const int = arch.interrupt.popDisable();
+        defer if (int) arch.interrupt.enable();
+        const me = PerCpu.get().id;
 
-    while (iter.findFirstSet()) |cpu| {
-        const queue = &PerCpu.cpus[cpu].?.arch_specific.shootdown_queue;
-        queue.write_lock.lockNoPreserveInt();
+        var iter = cpu_mask;
+        if (iter.isSet(me)) tlbFlushLocal(range);
+        iter.unset(me);
+        flusher.to_flush = flusher.to_flush.unionWith(iter);
 
-        const i = queue.write_index.load(.monotonic);
-        if (queue.read_index.load(.acquire) + queue.buffer.len == i) {
+        while (iter.findFirstSet()) |cpu| {
+            const queue = &PerCpu.cpus[cpu].?.arch_specific.shootdown_queue;
+            queue.write_lock.lockNoPreserveInt();
+
+            const i = queue.write_index.load(.monotonic);
+            if (queue.read_index.load(.acquire) + queue.buffer.len == i) {
+                queue.write_lock.unlockNoPreserveInt();
+                tlbFlushOwnQueue();
+                apic.sendIpi(@intCast(cpu), apic.tlb_shootdown_int_vec);
+                std.atomic.spinLoopHint();
+                continue;
+            }
+
+            flusher.wait_indices[cpu] = i + 1;
+            queue.buffer[i % queue.buffer.len] = .{ .range = range };
+            queue.write_index.store(i + 1, .release);
             queue.write_lock.unlockNoPreserveInt();
+            iter.unset(cpu);
+        }
+    }
+
+    pub fn flush(flusher: *TlbFlusher) void {
+        const int = arch.interrupt.popDisable();
+        defer if (int) arch.interrupt.enable();
+
+        var iter = flusher.to_flush;
+        while (iter.findFirstSet()) |cpu| {
+            apic.sendIpi(@intCast(cpu), apic.tlb_shootdown_int_vec);
+            iter.unset(cpu);
+        }
+
+        iter = flusher.to_flush;
+        while (iter.findFirstSet()) |cpu| {
+            const queue = &PerCpu.cpus[cpu].?.arch_specific.shootdown_queue;
+            if (queue.read_index.load(.acquire) >= flusher.wait_indices[cpu]) {
+                iter.unset(cpu);
+                continue;
+            }
+
             tlbFlushOwnQueue();
             std.atomic.spinLoopHint();
-            continue;
         }
 
-        wait_indices[cpu] = i + 1;
-        queue.buffer[i % queue.buffer.len] = .{ .range = range };
-        queue.write_index.store(i + 1, .release);
-        queue.write_lock.unlockNoPreserveInt();
-
-        apic.sendIpi(@intCast(cpu), apic.tlb_shootdown_int_vec);
-        iter.unset(cpu);
+        flusher.to_flush = .empty;
     }
-
-    iter = actual_mask;
-    while (iter.findFirstSet()) |cpu| {
-        const queue = &PerCpu.cpus[cpu].?.arch_specific.shootdown_queue;
-        if (queue.read_index.load(.acquire) >= wait_indices[cpu]) {
-            iter.unset(cpu);
-            continue;
-        }
-
-        tlbFlushOwnQueue();
-        std.atomic.spinLoopHint();
-    }
-}
+};
 
 pub fn tlbFlushOwnQueue() void {
     arch.interrupt.assertDisabled();
