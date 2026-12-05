@@ -286,7 +286,8 @@ fn maybeHandleUserPageFault(state: *align(1) arch.cpu.State, fault_addr: usize) 
     const flags: PageFaultFlags = @bitCast(state.error_code);
 
     blk: {
-        const vmar = Thread.current().proc.?.vmar;
+        const as = Thread.current().proc.?.as;
+        const vmar = &as.root_vmar;
         vmar.lock.lock();
         defer vmar.lock.unlock();
 
@@ -299,8 +300,23 @@ fn maybeHandleUserPageFault(state: *align(1) arch.cpu.State, fault_addr: usize) 
         vmo.lock.lock();
         defer vmo.lock.unlock();
 
-        region.vmo.commitLocked(vmo_page_offset, 1) catch {
-            // TODO: add exceptions
+        if (flags.write_fault) {
+            region.vmo.commitLocked(vmo_page_offset, 1) catch {
+                // TODO: add exceptions
+                @panic("oom");
+            };
+        }
+
+        as.lock.lock();
+        defer as.lock.unlock();
+
+        arch.paging.mapVmoLocked(as.table, vmo, vmo_page_offset, fault_addr / mem.page_size, 1, .{
+            .cache_mode = .full,
+            .user = true,
+            .writable = region.flags.w,
+            .executable = region.flags.x,
+            .global = false,
+        }) catch {
             @panic("oom");
         };
 

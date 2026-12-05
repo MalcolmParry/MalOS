@@ -1,11 +1,17 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const arch = @import("../arch/arch.zig").current;
 const pmm = @import("pmm.zig");
 const mem = @import("memory.zig");
 const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 
+const unaligned_stack_size = switch (builtin.optimize) {
+    .debug => 64 * 1024,
+    else => 16 * 1024,
+};
+
 const stack_count = mem.getRegion(.kernel_stacks).size / stack_and_guard_size;
-const stack_size = mem.page_align.forward(32 * 1024);
+const stack_size = mem.page_align.forward(unaligned_stack_size);
 const stack_page_count = stack_size / mem.page_size;
 const stack_and_guard_size = stack_size + mem.page_size;
 

@@ -642,9 +642,9 @@ fn processCreate(_: [7]usize, result: *[3]usize) abi.ProcessCreateError!void {
     });
     errdefer handle_table.fetchRemoveLocked(proc_h).?.obj.release();
 
-    proc.vmar.obj.acquire();
+    proc.as.root_vmar.obj.acquire();
     const vmar_h = try handle_table.putLocked(.{
-        .obj = &proc.vmar.obj,
+        .obj = &proc.as.root_vmar.obj,
         .rights = .basic_rwx,
     });
 

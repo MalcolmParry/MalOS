@@ -91,9 +91,9 @@ fn init(initrd: []const u8, initrd_vmo: *Vmo) !noreturn {
         .rights = .basic_rx,
     });
 
-    proc.vmar.obj.acquire();
+    proc.as.root_vmar.obj.acquire();
     const vmar_h = try proc.handle_table.putLocked(.{
-        .obj = &proc.vmar.obj,
+        .obj = &proc.as.root_vmar.obj,
         .rights = .basic_rwx,
     });
 
@@ -166,12 +166,12 @@ fn init(initrd: []const u8, initrd_vmo: *Vmo) !noreturn {
     });
 
     const init_elf = try ustar.lookup(initrd, "init") orelse return error.InitNotFound;
-    const result = try elf_loader.load(proc.vmar, init_elf);
+    const result = try elf_loader.load(&proc.as.root_vmar, init_elf);
 
     const stack_size = 2 * 1024 * 1024;
     const stack_vmo = try Vmo.create(stack_size);
-    const stack_addr = proc.vmar.findGapLocked(stack_size / mem.page_size, null) orelse @panic("cant allocate init user stack");
-    try proc.vmar.mapLocked(stack_vmo, 0, stack_addr, stack_size / mem.page_size, .{
+    const stack_addr = proc.as.root_vmar.findGapLocked(stack_size / mem.page_size, null) orelse @panic("cant allocate init user stack");
+    try proc.as.root_vmar.mapLocked(stack_vmo, 0, stack_addr, stack_size / mem.page_size, .{
         .w = true,
         .x = false,
     });

@@ -103,7 +103,7 @@ pub fn prepareThreadSwitch(new: *Thread, maybe_old: ?*Thread) void {
             return;
         };
 
-        proc.vmar.page_table.use();
+        proc.as.table.use();
     }
 
     if (new.proc) |proc| {

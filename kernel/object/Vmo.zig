@@ -256,6 +256,33 @@ pub fn read(vmo: *Vmo, offset: usize, buffer: []u8) !void {
 pub fn commitLocked(vmo: *Vmo, first_page: usize, page_count: usize) !void {
     try vmo.expandToPageCount(first_page + page_count);
 
+    var first_committed: usize = std.math.maxInt(usize);
+    var last_committed: usize = 0;
+    defer blk: {
+        if (first_committed > last_committed) break :blk;
+
+        var maybe_mapping = vmo.first_mapping;
+        while (maybe_mapping) |mapping| {
+            maybe_mapping = mapping.next_in_vmo;
+            const start_vmo_page = @max(first_committed, mapping.vmo_first_page);
+            const end_vmo_page = @min(last_committed + 1, mapping.vmo_first_page + mapping.page_len);
+            if (start_vmo_page >= end_vmo_page) continue;
+
+            const start = start_vmo_page - mapping.vmo_first_page + mapping.first_page;
+            const count = end_vmo_page - start_vmo_page;
+            const range = @as([*]allowzero mem.Page, @ptrFromInt(start * mem.page_size))[0..count];
+
+            {
+                const as = mapping.vmar.as;
+                as.lock.lock();
+                defer as.lock.unlock();
+                arch.paging.unmap(as.table, start, count);
+            }
+
+            arch.paging.tlbFlush(range, .{ .mask = (@as(u64, 1) << @intCast(@import("../PerCpu.zig").cpu_count)) - 1 });
+        }
+    }
+
     var leaf: []pmm.OptIndex = undefined;
     for (0..page_count) |i| {
         const page_offset = first_page + i;
@@ -264,28 +291,9 @@ pub fn commitLocked(vmo: *Vmo, first_page: usize, page_count: usize) !void {
 
         if (leaf[index] != .none) continue;
         leaf[index] = .wrap(try pmm.allocPageZeroed());
-    }
 
-    var maybe_mapping = vmo.first_mapping;
-    while (maybe_mapping) |mapping| {
-        maybe_mapping = mapping.next_in_vmo;
-
-        const range = @as([*]allowzero mem.Page, @ptrFromInt(mapping.first_page * mem.page_size))[0..mapping.page_len];
-        arch.paging.unmap(mapping.vmar.page_table, mapping.first_page, mapping.page_len);
-        arch.paging.tlbFlush(range, .{ .mask = (@as(u64, 1) << @intCast(@import("../PerCpu.zig").cpu_count)) - 1 });
-    }
-
-    maybe_mapping = vmo.first_mapping;
-    while (maybe_mapping) |mapping| {
-        maybe_mapping = mapping.next_in_vmo;
-
-        arch.paging.mapVmoLocked(mapping.vmar.page_table, vmo, mapping.vmo_first_page, mapping.first_page, mapping.page_len, .{
-            .global = false,
-            .user = true,
-            .executable = mapping.flags.x,
-            .cache_mode = .full,
-            .writable = mapping.flags.w,
-        }) catch unreachable;
+        first_committed = @min(first_committed, page_offset);
+        last_committed = @max(last_committed, page_offset);
     }
 }
 

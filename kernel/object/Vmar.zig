@@ -9,8 +9,38 @@ const Vmar = @This();
 
 obj: Object,
 lock: Spinlock,
-page_table: *arch.paging.Table,
+as: *AddressSpace,
 first_region: ?*Region,
+
+pub const AddressSpace = struct {
+    lock: Spinlock,
+    table: *arch.paging.Table,
+    root_vmar: Vmar,
+
+    pub fn create() !*AddressSpace {
+        const as = try gpa.create(AddressSpace);
+        errdefer gpa.destroy(as);
+        const table = try arch.paging.createTable();
+
+        as.* = .{
+            .lock = .init,
+            .table = table,
+            .root_vmar = .{
+                .obj = .{
+                    .kind = .vmar,
+                    .ref_count = .init(1),
+                    .id = Object.allocId(),
+                    .signals = .{},
+                },
+                .lock = .init,
+                .as = as,
+                .first_region = null,
+            },
+        };
+
+        return as;
+    }
+};
 
 pub const Region = struct {
     next: ?*Region,
@@ -30,24 +60,6 @@ pub const Region = struct {
         x: bool,
     };
 };
-
-pub fn create() !*Vmar {
-    const vmar = try gpa.create(Vmar);
-    errdefer gpa.destroy(vmar);
-
-    vmar.* = .{
-        .obj = .{
-            .kind = .vmar,
-            .ref_count = .init(1),
-            .id = Object.allocId(),
-            .signals = .{},
-        },
-        .lock = .init,
-        .page_table = try arch.paging.createTable(),
-        .first_region = null,
-    };
-    return vmar;
-}
 
 pub fn destroy(vmar: *Vmar) void {
     std.debug.assert(vmar.obj.ref_count.load(.monotonic) == 0);
@@ -74,8 +86,8 @@ pub fn destroy(vmar: *Vmar) void {
         gpa.destroy(region);
     }
 
-    arch.paging.destroyTable(vmar.page_table);
-    gpa.destroy(vmar);
+    arch.paging.destroyTable(vmar.as.table);
+    gpa.destroy(vmar.as);
 }
 
 pub fn findLocked(vmar: *Vmar, page_index: usize) ?*Region {
@@ -118,13 +130,18 @@ pub fn mapLocked(vmar: *Vmar, vmo: *Vmo, vmo_first_page: usize, first_page: usiz
 
     try vmar.unmapLocked(first_page, page_count);
 
-    try arch.paging.mapVmoLocked(vmar.page_table, vmo, vmo_first_page, first_page, @min(page_count, vmo.pageCount() - vmo_first_page), .{
-        .global = false,
-        .user = true,
-        .executable = flags.x,
-        .cache_mode = .full,
-        .writable = flags.w,
-    });
+    {
+        vmar.as.lock.lock();
+        defer vmar.as.lock.unlock();
+
+        try arch.paging.mapVmoLocked(vmar.as.table, vmo, vmo_first_page, first_page, @min(page_count, vmo.pageCount() - vmo_first_page), .{
+            .global = false,
+            .user = true,
+            .executable = flags.x,
+            .cache_mode = .full,
+            .writable = flags.w,
+        });
+    }
 
     var maybe_prev: ?*Region = null;
     var maybe_next = vmar.first_region;

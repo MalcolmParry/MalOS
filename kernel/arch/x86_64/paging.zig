@@ -168,7 +168,6 @@ pub fn mapVmoLocked(l4: *Table, vmo: *Vmo, vmo_first_page: usize, first_page: us
 
         const phys_index = vmo.getPhysLocked(vmo_first_page + mapped);
 
-        std.debug.assert(!l1.entries[il1].present);
         l1.entries[il1] = .{
             .present = false,
             .writable = flags.writable and phys_index != null,
@@ -193,35 +192,6 @@ pub fn mapVmoLocked(l4: *Table, vmo: *Vmo, vmo_first_page: usize, first_page: us
     }
 }
 
-pub fn remapVmoLocked(l4: *Table, vmo: *Vmo, vmo_first_page: usize, first_page: usize, page_count: usize, flags: mem.PageFlags) void {
-    std.debug.assert(!flags.global);
-    std.debug.assert(flags.user);
-
-    var mapped: usize = 0;
-    var l1: *Table = undefined;
-    while (mapped < page_count) : (mapped += 1) {
-        const page_index = first_page + mapped;
-        const il1 = page_index & 0x1ff;
-        if (mapped == 0 or il1 == 0)
-            l1 = walk(l4, page_index);
-
-        const phys_index = vmo.getPhysLocked(vmo_first_page + mapped);
-
-        std.debug.assert(l1.entries[il1].present);
-        l1.entries[il1] = .{
-            .present = true,
-            .writable = flags.writable and phys_index != null,
-            .user = true,
-            .write_through = flags.cache_mode == .write_through,
-            .disable_cache = flags.cache_mode == .disabled,
-            .huge = false,
-            .global = false,
-            .address = @backingInt(phys_index orelse pmm.zeroPage()),
-            .disable_execute = !flags.executable,
-        };
-    }
-}
-
 pub fn unmap(l4: *Table, first_page: usize, page_count: usize) void {
     var l1: *Table = undefined;
     for (0..page_count) |i| {
@@ -230,7 +200,6 @@ pub fn unmap(l4: *Table, first_page: usize, page_count: usize) void {
         if (i == 0 or il1 == 0)
             l1 = walk(l4, page_index);
 
-        std.debug.assert(l1.entries[il1].present);
         l1.entries[il1] = .blank;
     }
 }

@@ -12,7 +12,7 @@ const Process = @This();
 obj: Object,
 handle_table: *HandleTable,
 arch_specific: arch.cpu.PerProcess,
-vmar: *Vmar,
+as: *Vmar.AddressSpace,
 
 lock: IrqSpinlock,
 /// owned by lock
@@ -28,8 +28,8 @@ pub const State = enum {
 };
 
 pub fn create() !*Process {
-    const vmar = try Vmar.create();
-    errdefer vmar.obj.release();
+    const as = try Vmar.AddressSpace.create();
+    errdefer as.root_vmar.obj.release();
 
     const proc = try gpa.create(Process);
     errdefer gpa.destroy(proc);
@@ -46,7 +46,7 @@ pub fn create() !*Process {
         },
         .handle_table = htable,
         .arch_specific = undefined,
-        .vmar = vmar,
+        .as = as,
 
         .lock = .init,
         .state = .initial,
@@ -65,7 +65,7 @@ pub fn destroy(proc: *Process) void {
     if (proc.state == .initial) {
         proc.handle_table.deinit();
         proc.arch_specific.deinit();
-        proc.vmar.obj.release();
+        proc.as.root_vmar.obj.release();
     }
 
     gpa.destroy(proc);
@@ -106,5 +106,5 @@ pub fn unlinkLiveThread(proc: *Process, thread: *Thread) void {
     l2.unlock();
     proc.handle_table.deinit();
     proc.arch_specific.deinit();
-    proc.vmar.obj.release();
+    proc.as.root_vmar.obj.release();
 }
