@@ -220,7 +220,13 @@ fn handleException(state: *align(1) arch.cpu.State) noreturn {
                 : [out] "=r" (-> usize),
             );
 
-            if (fault_addr < arch.layout.max_user_addr) if (maybeHandleUserPageFault(state, fault_addr)) state.restore();
+            if (fault_addr < arch.layout.max_user_addr) {
+                arch.interrupt.enable();
+                const handled = maybeHandleUserPageFault(state, fault_addr);
+                arch.interrupt.disable();
+                if (handled) state.restore();
+            }
+
             // TODO: add exceptions
         },
         0x02 => if (apic.shutting_down.load(.monotonic) > 0) {
