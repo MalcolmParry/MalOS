@@ -96,6 +96,11 @@ pub fn release(obj: *Object) void {
     }
 }
 
+pub fn releaseAssertNoDestroy(obj: *Object) void {
+    const prev = obj.ref_count.fetchSub(1, .acq_rel);
+    std.debug.assert(prev > 1);
+}
+
 pub fn get(obj: *Object, T: type) ?*T {
     if (obj.kind != Kind.fromType(T)) return null;
     return @alignCast(@fieldParentPtr("obj", obj));
@@ -111,6 +116,9 @@ pub const Waiter = struct {
     next: ?*Waiter,
     expected_signals: abi.syscall.Signals,
     kind: Waiter.Kind,
+    pid: abi.syscall.ObjectId,
+    handle: abi.syscall.Handle,
+    canceled: bool = false,
 
     pub const Kind = enum {
         thread,
@@ -168,23 +176,29 @@ pub fn updateSignals(obj: *Object, set_mask: Signals, clear_mask: Signals) void 
                 packet.observed = new;
                 port.unlinkWaitingLocked(&packet.packet);
                 port.linkQueuedLocked(&packet.packet);
+                obj.releaseAssertNoDestroy();
             },
         }
     }
 }
 
-pub fn waitForSignals(obj: *Object, expected: Signals, deadline: abi.syscall.Deadline.Resolved) struct { bool, Signals } {
-    const l = obj.signal_lock.lock();
+const WaitForSignalsStatus = enum {
+    triggered,
+    timeout,
+    canceled,
+};
 
+/// signal lock must be held
+pub fn waitForSignalsLocked(obj: *Object, handle: abi.syscall.Handle, expected: Signals, deadline: abi.syscall.Deadline.Resolved) struct { WaitForSignalsStatus, Signals } {
     const first_observed = obj.signals;
     if (first_observed.intersect(expected) != Signals{}) {
-        l.unlock();
-        return .{ false, first_observed };
+        obj.signal_lock.unlockNoPreserveInt();
+        return .{ .triggered, first_observed };
     }
 
     if (deadline == .no_wait) {
-        l.unlock();
-        return .{ true, first_observed };
+        obj.signal_lock.unlockNoPreserveInt();
+        return .{ .timeout, first_observed };
     }
 
     var thread_waiter: ThreadWaiter = .{
@@ -193,6 +207,8 @@ pub fn waitForSignals(obj: *Object, expected: Signals, deadline: abi.syscall.Dea
             .next = obj.first_waiter,
             .expected_signals = expected,
             .kind = .thread,
+            .pid = Thread.current().proc.?.obj.id,
+            .handle = handle,
         },
         .thread = Thread.current(),
     };
@@ -213,32 +229,28 @@ pub fn waitForSignals(obj: *Object, expected: Signals, deadline: abi.syscall.Dea
     const context_switch = scheduler.scheduleLockHeld(next_state);
     if (!context_switch) scheduler.lock.unlockNoPreserveInt();
 
-    const timeout: bool, const observed: Signals = blk: {
-        obj.signal_lock.lockNoPreserveInt();
-        defer obj.signal_lock.unlockNoPreserveInt();
+    obj.signal_lock.lockNoPreserveInt();
+    defer obj.signal_lock.unlockNoPreserveInt();
 
-        const observed = obj.signals;
-        const in_list = obj.first_waiter == waiter or waiter.prev != null or waiter.next != null;
-        if (!in_list) break :blk .{ false, observed };
+    const observed = obj.signals;
+    const in_list = obj.first_waiter == waiter or waiter.prev != null or waiter.next != null;
+    if (!in_list) return .{ if (waiter.canceled) .canceled else .triggered, observed };
 
-        if (waiter.prev) |prev| {
-            prev.next = waiter.next;
-        } else {
-            obj.first_waiter = waiter.next;
-        }
+    if (waiter.prev) |prev| {
+        prev.next = waiter.next;
+    } else {
+        obj.first_waiter = waiter.next;
+    }
 
-        if (waiter.next) |next| {
-            next.prev = waiter.prev;
-        }
+    if (waiter.next) |next| {
+        next.prev = waiter.prev;
+    }
 
-        break :blk .{ true, observed };
-    };
-
-    if (l.int_enable) arch.interrupt.enable();
-    return .{ timeout, observed };
+    return .{ .timeout, observed };
 }
 
-pub fn waitAsync(obj: *Object, port: *Port, expected: Signals, key: u64) !void {
+/// signal lock must be held
+pub fn waitAsyncLocked(obj: *Object, handle: abi.syscall.Handle, port: *Port, expected: Signals, key: u64) !void {
     const packet = try gpa.create(Port.SignalPacket);
     packet.* = .{
         .packet = .{
@@ -251,20 +263,19 @@ pub fn waitAsync(obj: *Object, port: *Port, expected: Signals, key: u64) !void {
             .next = null,
             .expected_signals = expected,
             .kind = .port_packet,
+            .pid = Thread.current().proc.?.obj.id,
+            .handle = handle,
         },
         .obj = obj,
         .observed = undefined,
     };
 
-    const l = obj.signal_lock.lock();
     port.lock.lockNoPreserveInt();
-    defer {
-        port.lock.unlockNoPreserveInt();
-        l.unlock();
-    }
+    defer port.lock.unlockNoPreserveInt();
 
-    obj.acquire();
     if (obj.signals.intersect(expected) == Signals{}) {
+        obj.acquire();
+
         const waiter = &packet.waiter;
         if (obj.first_waiter) |next| next.prev = waiter;
         waiter.next = obj.first_waiter;
@@ -274,5 +285,52 @@ pub fn waitAsync(obj: *Object, port: *Port, expected: Signals, key: u64) !void {
     } else {
         packet.observed = obj.signals;
         port.linkQueuedLocked(&packet.packet);
+    }
+}
+
+pub fn cancelWaitsWithHandle(obj: *Object, pid: abi.syscall.ObjectId, handle: abi.syscall.Handle) void {
+    const l = obj.signal_lock.lock();
+    defer l.unlock();
+
+    var maybe_waiter = obj.first_waiter;
+    while (maybe_waiter) |waiter| {
+        maybe_waiter = waiter.next;
+        if (waiter.pid != pid or waiter.handle != handle) continue;
+
+        if (waiter.prev) |prev| {
+            prev.next = waiter.next;
+        } else {
+            obj.first_waiter = waiter.next;
+        }
+
+        if (waiter.next) |next| {
+            next.prev = waiter.prev;
+        }
+
+        waiter.canceled = true;
+        waiter.prev = null;
+        waiter.next = null;
+
+        switch (waiter.kind) {
+            .thread => {
+                const thread_waiter: *Object.ThreadWaiter = @fieldParentPtr("waiter", waiter);
+                scheduler.wake(thread_waiter.thread);
+            },
+            .port_packet => {
+                const packet: *Port.SignalPacket = @fieldParentPtr("waiter", waiter);
+                const port = packet.packet.port;
+
+                {
+                    port.lock.lockNoPreserveInt();
+                    defer port.lock.unlockNoPreserveInt();
+
+                    if (port.closing) continue;
+                    port.unlinkWaitingLocked(&packet.packet);
+                }
+
+                packet.obj.releaseAssertNoDestroy();
+                gpa.destroy(packet);
+            },
+        }
     }
 }

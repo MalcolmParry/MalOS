@@ -56,12 +56,20 @@ pub fn init() !*HandleTable {
     return table;
 }
 
-pub fn deinit(table: *HandleTable) void {
-    for (table.nodes[0..table.node_bump]) |opt_index| {
+pub fn deinit(table: *HandleTable, pid: abi.ObjectId) void {
+    for (table.nodes[0..table.node_bump], 0..) |opt_index, node_index| {
         const index = opt_index.unwrap().?;
         const desc_slots: *[descs_per_node]DescSlot = @ptrCast(index.toDirectMap());
-        for (desc_slots) |slot| {
-            if (slot.obj) |obj| obj.release();
+        for (desc_slots, 0..) |slot, desc_index| {
+            const obj = slot.obj orelse continue;
+            const h: InternalHandle = .{
+                .node_index = @intCast(node_index),
+                .desc_index = @intCast(desc_index),
+                .gen = @truncate(slot.gen),
+            };
+
+            obj.cancelWaitsWithHandle(pid, @bitCast(h));
+            obj.release();
         }
 
         pmm.freePage(index);

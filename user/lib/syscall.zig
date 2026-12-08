@@ -32,7 +32,13 @@ pub fn handleDuplicate(handle: abi.Handle, rights: abi.Rights) !abi.Handle {
     };
 }
 
-pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline: abi.Deadline) !struct { bool, abi.Signals } {
+const ObjectWaitStatus = enum {
+    triggered,
+    timeout,
+    canceled,
+};
+
+pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline: abi.Deadline) !struct { ObjectWaitStatus, abi.Signals } {
     const result = syscall(.{
         @backingInt(abi.Syscall.object_wait),
         @backingInt(handle),
@@ -40,9 +46,11 @@ pub fn objectWait(handle: abi.Handle, expected: abi.Signals, deadline: abi.Deadl
         @as(usize, @bitCast(deadline)),
     });
 
+    const observed: abi.Signals = .fromUsizeUnsafe(result[1]);
     return switch (try readStatus(result[0])) {
-        .success => .{ false, .fromUsizeUnsafe(result[1]) },
-        .timeout => .{ true, .fromUsizeUnsafe(result[1]) },
+        .success => .{ .triggered, observed },
+        .timeout => .{ .timeout, observed },
+        .canceled => .{ .canceled, observed },
         .bad_handle => error.BadHandle,
         .no_right => error.NoRight,
         else => unexpected(result[0]),

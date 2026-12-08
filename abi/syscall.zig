@@ -71,6 +71,7 @@ pub const Status = enum(usize) {
     no_gap,
     bad_state,
     timeout,
+    canceled,
 };
 
 pub const Handle = enum(u32) {
@@ -365,7 +366,7 @@ pub const ResourceKind = enum(u8) {
 pub const HandleCloseError = error{BadHandle};
 pub const HandleDuplicateError = error{ BadHandle, OutOfMemory, TooManyHandles, BadArg, NoRight };
 
-pub const ObjectWaitError = error{ BadArg, BadHandle, NoRight, Timeout };
+pub const ObjectWaitError = error{ BadArg, BadHandle, NoRight, Timeout, Canceled };
 pub const ObjectWaitAsyncError = error{ BadArg, BadHandle, BadHandleKind, NoRight, OutOfMemory };
 
 pub const SocketCreatePairError = error{ TooManyHandles, OutOfMemory };

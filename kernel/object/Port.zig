@@ -82,7 +82,6 @@ pub fn destroy(port: *Port) void {
         switch (packet.kind) {
             .signal => {
                 const signal: *SignalPacket = @fieldParentPtr("packet", packet);
-                signal.obj.release();
                 gpa.destroy(signal);
             },
         }

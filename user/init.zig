@@ -159,6 +159,28 @@ pub fn main() !void {
         std.log.info("packet: {any}", .{packet});
     }
 
+    {
+        const thing2 = try lib.syscall.portCreate();
+        defer lib.syscall.handleClose(thing2) catch unreachable;
+
+        const thread = try lib.syscall.threadCreate(lib.proc);
+        defer lib.syscall.handleClose(thread) catch unreachable;
+
+        const stack = blk: {
+            const vmo = try lib.syscall.vmoCreate(2 * 1024 * 1024);
+            defer lib.syscall.handleClose(vmo) catch unreachable;
+            break :blk try lib.syscall.vmarMap(lib.vmar, 0, vmo, 0, 2 * 1024 * 1024, .{ .perm = .rw });
+        };
+
+        try lib.syscall.threadStart(thread, &.{
+            .ip = @intFromPtr(&thing),
+            .sp = @intFromPtr(stack.ptr + stack.len - 8),
+            .args = .{ @backingInt(thing2), 0, 0, 0, 0, 0 },
+        });
+
+        lib.syscall.sleepUntil(.after(100 * std.time.ns_per_ms));
+    }
+
     const disk = getDrive(.{
         .io_base = 0x1f0,
         .kind = .master,
@@ -189,6 +211,13 @@ pub fn main() !void {
     }
 
     std.log.info("ext2 superblock:{s}", .{writer.buffered()});
+}
+
+fn thing(x: lib.Handle) callconv(.{ .x86_64_sysv = .{} }) noreturn {
+    const status, _ = lib.syscall.objectWait(x, .{ .readable = true }, .after(std.time.ns_per_s)) catch unreachable;
+    std.log.info("object wait returned with {}", .{status});
+
+    lib.syscall.threadExit();
 }
 
 const sector_size = 512;

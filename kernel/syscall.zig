@@ -37,6 +37,7 @@ const Error = error{
     NoGap,
     BadState,
     Timeout,
+    Canceled,
 };
 
 fn errorToStatus(err: Error) abi.Status {
@@ -57,6 +58,7 @@ fn errorToStatus(err: Error) abi.Status {
         Error.NoGap => .no_gap,
         Error.BadState => .bad_state,
         Error.Timeout => .timeout,
+        Error.Canceled => .canceled,
     };
 }
 
@@ -135,7 +137,7 @@ fn badSyscall(_: [7]usize, _: *[3]usize) !void {
 fn handleClose(args: [7]usize, _: *[3]usize) abi.HandleCloseError!void {
     const handle: abi.Handle = try .fromUsize(args[1]);
 
-    const old = blk: {
+    const desc = blk: {
         const table = HandleTable.getCurrent();
         const l = table.lock.lock();
         defer l.unlock();
@@ -143,7 +145,9 @@ fn handleClose(args: [7]usize, _: *[3]usize) abi.HandleCloseError!void {
         break :blk table.fetchRemoveLocked(handle) orelse return error.BadHandle;
     };
 
-    old.obj.release();
+    const pid = Thread.current().proc.?.obj.id;
+    desc.obj.cancelWaitsWithHandle(pid, handle);
+    desc.obj.release();
 }
 
 fn handleDuplicate(args: [7]usize, result: *[3]usize) abi.HandleDuplicateError!void {
@@ -167,28 +171,62 @@ fn handleDuplicate(args: [7]usize, result: *[3]usize) abi.HandleDuplicateError!v
 fn objectWait(args: [7]usize, result: *[3]usize) abi.ObjectWaitError!void {
     const signals: abi.Signals = try .fromUsize(args[2]);
     const deadline: abi.Deadline = @bitCast(args[3]);
+    const handle: abi.Handle = try .fromUsize(args[1]);
 
-    const obj = try getObj(args[1], .{ .wait = true });
+    arch.interrupt.disable();
+    const obj = blk: {
+        const table = HandleTable.getCurrent();
+        table.lock.lockNoPreserveInt();
+        defer table.lock.unlockNoPreserveInt();
+
+        const desc = table.getLocked(handle) orelse return error.BadHandle;
+        if (!desc.rights.wait) return error.NoRight;
+
+        desc.obj.acquire();
+        desc.obj.signal_lock.lockNoPreserveInt();
+        break :blk desc.obj;
+    };
     defer obj.release();
 
-    const timeout, const observed = obj.waitForSignals(signals, deadline.resolve(arch.time.getBootNs()));
+    const status, const observed = obj.waitForSignalsLocked(handle, signals, deadline.resolve(arch.time.getBootNs()));
     result[0] = observed.toUsize();
-    if (timeout) return error.Timeout;
+
+    return switch (status) {
+        .triggered => {},
+        .timeout => error.Timeout,
+        .canceled => error.Canceled,
+    };
 }
 
 fn objectWaitAsync(args: [7]usize, _: *[3]usize) abi.ObjectWaitAsyncError!void {
     const signals: abi.Signals = try .fromUsize(args[3]);
     const key: u64 = args[4];
+    const handle: abi.Handle = try .fromUsize(args[1]);
 
     const port_obj = try getObj(args[2], .{ .write = true });
     defer port_obj.release();
     const port = port_obj.get(Port) orelse return error.BadHandleKind;
 
-    const obj = try getObj(args[1], .{ .wait = true });
-    defer obj.release();
-    if (obj.kind == .port) return error.BadHandleKind;
+    arch.interrupt.disable();
+    const obj = blk: {
+        const table = HandleTable.getCurrent();
+        table.lock.lockNoPreserveInt();
+        defer table.lock.unlockNoPreserveInt();
 
-    try obj.waitAsync(port, signals, key);
+        const desc = table.getLocked(handle) orelse return error.BadHandle;
+        if (desc.obj.kind == .port) return error.BadHandleKind;
+        if (!desc.rights.wait) return error.NoRight;
+
+        desc.obj.acquire();
+        desc.obj.signal_lock.lockNoPreserveInt();
+        break :blk desc.obj;
+    };
+    defer {
+        obj.signal_lock.unlockNoPreserveInt();
+        obj.release();
+    }
+
+    try obj.waitAsyncLocked(handle, port, signals, key);
 }
 
 fn socketCreatePair(_: [7]usize, result: *[3]usize) abi.SocketCreatePairError!void {
@@ -327,8 +365,12 @@ fn channelSend(args: [7]usize, _: *[3]usize) abi.ChannelSendError!void {
             }
         }
 
+        const pid = Thread.current().proc.?.obj.id;
         for (transfers, descs) |transfer, desc| switch (transfer.op) {
-            .transfer => std.debug.assert(table.fetchRemoveLocked(transfer.handle) != null),
+            .transfer => {
+                std.debug.assert(table.fetchRemoveLocked(transfer.handle) != null);
+                desc.obj.cancelWaitsWithHandle(pid, transfer.handle);
+            },
             .duplicate => desc.obj.acquire(),
             _ => unreachable,
         };
@@ -582,6 +624,7 @@ fn portCreate(_: [7]usize, result: *[3]usize) abi.PortCreateError!void {
 }
 
 fn portWait(args: [7]usize, _: *[3]usize) abi.PortWaitError!void {
+    const handle: abi.Handle = try .fromUsize(args[1]);
     const obj = try getObj(args[1], .{ .wait = true, .read = true });
     defer obj.release();
     const port = obj.get(Port) orelse return error.BadHandleKind;
@@ -593,9 +636,17 @@ fn portWait(args: [7]usize, _: *[3]usize) abi.PortWaitError!void {
 
     while (true) {
         const packet = port.popQueued() orelse {
-            const timeout, _ = obj.waitForSignals(.{ .readable = true }, deadline);
-            if (timeout) return error.Timeout;
-            continue;
+            arch.interrupt.disable();
+            defer arch.interrupt.enable();
+            // TODO: fix lost wakeup if handle is closed
+            obj.signal_lock.lockNoPreserveInt();
+            const status, _ = obj.waitForSignalsLocked(handle, .{ .readable = true }, deadline);
+
+            switch (status) {
+                .triggered => continue,
+                .timeout => return error.Timeout,
+                .canceled => return error.Timeout,
+            }
         };
 
         var abi_packet: abi.PortPacket = .{
@@ -609,7 +660,6 @@ fn portWait(args: [7]usize, _: *[3]usize) abi.PortWaitError!void {
         switch (packet.kind) {
             .signal => {
                 const signal: *Port.SignalPacket = @fieldParentPtr("packet", packet);
-                signal.obj.release();
 
                 abi_packet.payload = .{ .signal = .{
                     .trigger = signal.waiter.expected_signals,
@@ -747,9 +797,13 @@ fn processTransferHandles(args: [7]usize, _: *[3]usize) abi.ProcessTransferHandl
         other_table.fillReservedLocked(out, desc);
     }
 
+    const pid = Thread.current().proc.?.obj.id;
     for (handle_transfers, descs) |transfer, *desc| {
         switch (transfer.op) {
-            .transfer => std.debug.assert(my_table.fetchRemoveLocked(transfer.handle) != null),
+            .transfer => {
+                std.debug.assert(my_table.fetchRemoveLocked(transfer.handle) != null);
+                desc.obj.cancelWaitsWithHandle(pid, transfer.handle);
+            },
             .duplicate => desc.obj.acquire(),
             _ => unreachable,
         }

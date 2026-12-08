@@ -57,6 +57,8 @@ pub const CpuLocal = struct {
 };
 
 pub fn current() *Thread {
+    const int = arch.interrupt.popDisable();
+    defer if (int) arch.interrupt.enable();
     return PerCpu.get().thread.current;
 }
 
