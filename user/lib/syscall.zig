@@ -413,6 +413,7 @@ pub fn threadCreate(proc: abi.Handle) !abi.Handle {
         .bad_handle_kind => error.BadHandleKind,
         .out_of_memory => error.OutOfMemory,
         .too_many_handles => error.TooManyHandles,
+        .no_right => error.NoRight,
         else => unexpected(result[0]),
     };
 }
@@ -432,6 +433,7 @@ pub fn threadStart(thread: abi.Handle, info: *allowzero align(1) const abi.Threa
         .bad_state => error.BadState,
         .bad_arg => error.BadArg,
         .out_of_memory => error.OutOfMemory,
+        .no_right => error.NoRight,
         else => unexpected(result[0]),
     };
 }

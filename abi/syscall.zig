@@ -122,8 +122,10 @@ pub const Rights = packed struct(u32) {
     write: bool = false,
     exec: bool = false,
     transfer_to: bool = false,
+    manage_thread: bool = false,
+    manage_process: bool = false,
 
-    unused: u24 = 0,
+    unused: u22 = 0,
     same: bool = false,
 
     pub const ro: Rights = .{ .read = true };
@@ -391,8 +393,8 @@ pub const PortWaitError = error{ BadHandle, BadHandleKind, NoRight, Timeout, Fau
 pub const ProcessCreateError = error{ OutOfMemory, TooManyHandles };
 pub const ProcessTransferHandlesError = error{ OutOfMemory, TooManyHandles, BadHandle, BadHandleKind, TooBig, Fault, BadArg, NoRight, BadState };
 
-pub const ThreadCreateError = error{ BadHandle, BadHandleKind, OutOfMemory, TooManyHandles };
-pub const ThreadStartError = error{ BadHandle, BadHandleKind, Fault, BadState, BadArg, OutOfMemory };
+pub const ThreadCreateError = error{ BadHandle, BadHandleKind, OutOfMemory, TooManyHandles, NoRight };
+pub const ThreadStartError = error{ BadHandle, BadHandleKind, Fault, BadState, BadArg, OutOfMemory, NoRight };
 
 pub const ResourceCloneError = error{ BadHandle, BadHandleKind, NoRight, OutOfMemory, TooManyHandles };
 

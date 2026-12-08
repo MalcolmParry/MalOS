@@ -633,12 +633,7 @@ fn processCreate(_: [7]usize, result: *[3]usize) abi.ProcessCreateError!void {
 
     const proc_h = try handle_table.putLocked(.{
         .obj = &proc.obj,
-        .rights = .{
-            .duplicate = true,
-            .transfer = true,
-            .wait = true,
-            .transfer_to = true,
-        },
+        .rights = abi.Rights.basic.merge(.{ .transfer_to = true, .manage_process = true }),
     });
     errdefer handle_table.fetchRemoveLocked(proc_h).?.obj.release();
 
@@ -763,11 +758,7 @@ fn processTransferHandles(args: [7]usize, _: *[3]usize) abi.ProcessTransferHandl
 
 fn threadCreate(args: [7]usize, result: *[3]usize) abi.ThreadCreateError!void {
     const handle_table = HandleTable.getCurrent();
-    // TODO: add right for this
-    const proc_obj = getObj(args[1], .{}) catch |err| return switch (err) {
-        error.NoRight => unreachable,
-        else => |x| x,
-    };
+    const proc_obj = try getObj(args[1], .{ .manage_process = true });
     defer proc_obj.release();
     const proc = proc_obj.get(Process) orelse return error.BadHandleKind;
 
@@ -778,8 +769,7 @@ fn threadCreate(args: [7]usize, result: *[3]usize) abi.ThreadCreateError!void {
 
     const h = try handle_table.putLocked(.{
         .obj = &thread.obj,
-        // TODO: add rights
-        .rights = .basic,
+        .rights = abi.Rights.basic.merge(.{ .manage_thread = true }),
     });
 
     result.* = .{ @backingInt(h), 0, 0 };
@@ -797,11 +787,7 @@ fn threadStart(args: [7]usize, _: *[3]usize) abi.ThreadStartError!void {
         .args = info.args,
     });
 
-    // TODO: add right for this
-    const thread_obj = getObj(args[1], .{}) catch |err| return switch (err) {
-        error.NoRight => unreachable,
-        else => |x| x,
-    };
+    const thread_obj = try getObj(args[1], .{ .manage_thread = true });
     defer thread_obj.release();
     const thread = thread_obj.get(Thread) orelse return error.BadHandleKind;
 
