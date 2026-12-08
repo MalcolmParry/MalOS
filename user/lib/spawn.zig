@@ -78,7 +78,7 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
     const args_vmo = try lib.syscall.vmoCreate(args_size);
     defer lib.syscall.handleClose(args_vmo) catch unreachable;
 
-    var child_handles: [4]Handle = undefined;
+    var child_handles: [5]Handle = undefined;
     try lib.syscall.processTransferHandles(proc, &.{
         .{
             .handle = args_vmo,
@@ -100,10 +100,16 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
             .op = .transfer,
             .rights = .{ .same = true },
         },
+        .{
+            .handle = proc,
+            .op = .duplicate,
+            .rights = .{ .same = true },
+        },
     }, &child_handles);
     channel_1 = .invalid;
 
     const args_header: abi.proc_args.Header = .{
+        .proc = child_handles[4],
         .vmar = child_handles[1],
         .channel = child_handles[3],
         .stdin = .none,

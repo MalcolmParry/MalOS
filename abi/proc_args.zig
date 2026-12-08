@@ -3,6 +3,7 @@ const syscall = @import("syscall.zig");
 const fs = @import("fs.zig");
 
 pub const Header = extern struct {
+    proc: syscall.Handle,
     vmar: syscall.Handle,
     channel: syscall.Handle,
     stdin: File,

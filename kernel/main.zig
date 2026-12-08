@@ -91,6 +91,12 @@ fn init(initrd: []const u8, initrd_vmo: *Vmo) !noreturn {
         .rights = .basic_rx,
     });
 
+    proc.obj.acquire();
+    const proc_h = try proc.handle_table.putLocked(.{
+        .obj = &proc.obj,
+        .rights = abi.syscall.Rights.basic.merge(.{ .manage_process = true }),
+    });
+
     proc.as.root_vmar.obj.acquire();
     const vmar_h = try proc.handle_table.putLocked(.{
         .obj = &proc.as.root_vmar.obj,
@@ -134,6 +140,7 @@ fn init(initrd: []const u8, initrd_vmo: *Vmo) !noreturn {
     const string_offset = bind_offset + binds.len * @sizeOf(abi.proc_args.Bind);
 
     header.* = .{
+        .proc = proc_h,
         .vmar = vmar_h,
         .channel = .invalid,
         .stdin = .none,

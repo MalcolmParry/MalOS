@@ -11,6 +11,7 @@ pub fn _start(args_vmo_i: usize) callconv(.{ .x86_64_sysv = .{} }) noreturn {
     var header: abi.proc_args.Header = undefined;
     lib.syscall.vmoRead(args_vmo, 0, std.mem.asBytes(&header)) catch @panic("");
     lib.vmar = header.vmar;
+    lib.proc = header.proc;
 
     if (header.stderr.kind != .klog) @panic("");
     lib.klog = header.stderr.data_handle;
