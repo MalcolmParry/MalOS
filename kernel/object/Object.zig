@@ -18,14 +18,15 @@ const Signals = abi.syscall.Signals;
 
 kind: Kind,
 ref_count: std.atomic.Value(u32),
-id: abi.syscall.ObjectId,
+id: Id,
 
 signal_lock: IrqSpinlock = .init,
 signals: Signals,
 first_waiter: ?*Waiter = null,
 
+pub const Id = abi.syscall.ObjectId;
 pub var id_bump: std.atomic.Value(u64) align(std.atomic.cache_line) = .init(1);
-pub fn allocId() abi.syscall.ObjectId {
+pub fn allocId() Id {
     return @fromBackingInt(id_bump.fetchAdd(1, .monotonic));
 }
 
@@ -116,7 +117,7 @@ pub const Waiter = struct {
     next: ?*Waiter,
     expected_signals: abi.syscall.Signals,
     kind: Waiter.Kind,
-    pid: abi.syscall.ObjectId,
+    pid: Id,
     handle: abi.syscall.Handle,
     canceled: bool = false,
 
@@ -289,6 +290,8 @@ pub fn waitAsyncLocked(obj: *Object, handle: abi.syscall.Handle, port: *Port, ex
 }
 
 pub fn cancelWaitsWithHandle(obj: *Object, pid: abi.syscall.ObjectId, handle: abi.syscall.Handle) void {
+    if (obj.get(Port)) |port| port.cancelWaitsByHandle(pid, handle);
+
     const l = obj.signal_lock.lock();
     defer l.unlock();
 

@@ -389,7 +389,7 @@ pub const VmoGetSizeError = error{ BadHandle, BadHandleKind };
 pub const VmarMapError = error{ BadHandle, BadHandleKind, NoRight, BadArg, NotAligned, OutOfRange, NoGap, OutOfMemory };
 
 pub const PortCreateError = error{ OutOfMemory, TooManyHandles };
-pub const PortWaitError = error{ BadHandle, BadHandleKind, NoRight, Timeout, Fault };
+pub const PortWaitError = error{ BadHandle, BadHandleKind, NoRight, Timeout, Fault, Canceled };
 
 pub const ProcessCreateError = error{ OutOfMemory, TooManyHandles };
 pub const ProcessTransferHandlesError = error{ OutOfMemory, TooManyHandles, BadHandle, BadHandleKind, TooBig, Fault, BadArg, NoRight, BadState };

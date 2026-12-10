@@ -77,7 +77,6 @@ pub fn main() !void {
                     else => |x| return x,
                 };
 
-                // TODO: make closing handles cancel waits
                 lib.syscall.objectWaitAsync(lib.parent_channel, port, .{ .readable = true, .peer_closed = true }, 1) catch |err| {
                     std.log.err("{} while trying to wait on client handle, closing", .{err});
                     lib.syscall.handleClose(lib.parent_channel) catch unreachable;
@@ -108,11 +107,7 @@ pub fn main() !void {
                             .kind = .tty,
                         }, .native) catch unreachable;
                         writer.writeAll(name) catch unreachable;
-                        {
-                            const start = writer.end;
-                            writer.end = std.mem.Alignment.@"8".forward(writer.end);
-                            @memset(writer.buffer[start..writer.end], 0);
-                        }
+                        writer.splatByteAll(0, std.mem.Alignment.@"8".forward(writer.end) - writer.end) catch unreachable;
 
                         lib.syscall.channelSend(lib.parent_channel, writer.buffered(), &.{}) catch {
                             lib.syscall.handleClose(lib.parent_channel) catch unreachable;

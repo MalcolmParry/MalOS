@@ -1,8 +1,11 @@
 const std = @import("std");
+const arch = @import("../arch/arch.zig").current;
 const abi = @import("abi");
 const gpa = @import("../mem/gpa.zig").allocator;
 const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const Object = @import("Object.zig");
+const Thread = @import("../proc/Thread.zig");
+const scheduler = @import("../proc/scheduler.zig");
 const Port = @This();
 const assert = std.debug.assert;
 
@@ -12,6 +15,9 @@ closing: bool = false,
 first_waiting: ?*Packet,
 first_queued: ?*Packet,
 last_queued: ?*Packet,
+
+first_waiter: ?*Waiter,
+last_waiter: ?*Waiter,
 
 pub const Packet = struct {
     prev: ?*Packet = null,
@@ -33,6 +39,21 @@ pub const SignalPacket = struct {
     observed: abi.syscall.Signals,
 };
 
+pub const Waiter = struct {
+    prev: ?*Waiter,
+    next: ?*Waiter,
+
+    thread: *Thread,
+    handle: abi.syscall.Handle,
+    status: Status,
+
+    pub const Status = union(enum) {
+        pending,
+        triggered: *Packet,
+        canceled,
+    };
+};
+
 pub fn create() !*Port {
     const port = try gpa.create(Port);
     port.* = .{
@@ -45,6 +66,9 @@ pub fn create() !*Port {
         .first_waiting = null,
         .first_queued = null,
         .last_queued = null,
+
+        .first_waiter = null,
+        .last_waiter = null,
     };
     return port;
 }
@@ -87,6 +111,8 @@ pub fn destroy(port: *Port) void {
         }
     }
 
+    std.debug.assert(port.first_waiter == null);
+    std.debug.assert(port.last_waiter == null);
     gpa.destroy(port);
 }
 
@@ -120,8 +146,19 @@ pub fn linkQueuedLocked(port: *Port, packet: *Packet) void {
     assert(packet.prev == null);
     assert(packet.next == null);
 
-    if (port.first_queued == null) {
-        port.obj.updateSignals(.{ .readable = true }, .{});
+    if (port.first_waiter) |waiter| {
+        port.first_waiter = waiter.next;
+        if (waiter.next) |next| {
+            next.prev = null;
+        }
+
+        assert(waiter.status == .pending);
+        assert(waiter.prev == null);
+        waiter.next = null;
+
+        waiter.status = .{ .triggered = packet };
+        scheduler.wake(waiter.thread);
+        return;
     }
 
     packet.prev = port.last_queued;
@@ -134,18 +171,112 @@ pub fn linkQueuedLocked(port: *Port, packet: *Packet) void {
     port.last_queued = packet;
 }
 
-pub fn popQueued(port: *Port) ?*Packet {
+/// unlocks the lock
+pub fn waitLocked(port: *Port, handle: abi.syscall.Handle, deadline: abi.syscall.Deadline.Resolved) !*Packet {
+    if (port.first_queued) |packet| {
+        if (packet.next) |next| {
+            next.prev = null;
+        } else {
+            port.last_queued = null;
+        }
+
+        port.first_queued = packet.next;
+        port.lock.unlockNoPreserveInt();
+        return packet;
+    }
+
+    if (deadline == .no_wait) {
+        port.lock.unlockNoPreserveInt();
+        return error.Timeout;
+    }
+
+    var waiter: Waiter = .{
+        .next = null,
+        .prev = port.last_waiter,
+
+        .thread = Thread.current(),
+        .handle = handle,
+        .status = .pending,
+    };
+
+    if (port.last_waiter) |prev| {
+        prev.next = &waiter;
+    } else {
+        port.first_waiter = &waiter;
+    }
+
+    port.last_waiter = &waiter;
+    scheduler.lock.lockNoPreserveInt();
+    port.lock.unlockNoPreserveInt();
+
+    const context_switch = scheduler.scheduleLockHeld(switch (deadline) {
+        .never => .blocked,
+        .until_ns => |ns| .{ .sleeping = .{ .until_ns = ns } },
+        .no_wait => unreachable,
+    });
+    if (!context_switch) scheduler.lock.unlockNoPreserveInt();
+
+    port.lock.lockNoPreserveInt();
+    switch (waiter.status) {
+        .pending => {
+            if (waiter.next) |next| {
+                next.prev = waiter.prev;
+            } else {
+                port.last_waiter = waiter.prev;
+            }
+
+            if (waiter.prev) |prev| {
+                prev.next = waiter.next;
+            } else {
+                port.first_waiter = waiter.next;
+            }
+
+            port.lock.unlockNoPreserveInt();
+            return error.Timeout;
+        },
+        .triggered => |packet| {
+            port.lock.unlockNoPreserveInt();
+
+            assert(waiter.next == null);
+            assert(waiter.prev == null);
+            return packet;
+        },
+        .canceled => {
+            port.lock.unlockNoPreserveInt();
+
+            assert(waiter.next == null);
+            assert(waiter.prev == null);
+            return error.Canceled;
+        },
+    }
+}
+
+pub fn cancelWaitsByHandle(port: *Port, pid: Object.Id, handle: abi.syscall.Handle) void {
     const l = port.lock.lock();
     defer l.unlock();
 
-    const packet = port.first_queued orelse return null;
-    if (packet.next) |next| {
-        next.prev = null;
-    } else {
-        port.last_queued = null;
-        port.obj.updateSignals(.{}, .{ .readable = true });
-    }
+    var maybe_waiter = port.first_waiter;
+    while (maybe_waiter) |waiter| {
+        maybe_waiter = waiter.next;
+        if (waiter.handle != handle or waiter.thread.proc.?.obj.id != pid) continue;
 
-    port.first_queued = packet.next;
-    return packet;
+        if (waiter.next) |next| {
+            next.prev = waiter.prev;
+        } else {
+            port.last_waiter = waiter.prev;
+        }
+
+        if (waiter.prev) |prev| {
+            prev.next = waiter.next;
+        } else {
+            port.first_waiter = waiter.next;
+        }
+
+        waiter.prev = null;
+        waiter.next = null;
+
+        assert(waiter.status == .pending);
+        waiter.status = .canceled;
+        scheduler.wake(waiter.thread);
+    }
 }

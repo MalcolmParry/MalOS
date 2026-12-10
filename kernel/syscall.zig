@@ -625,54 +625,51 @@ fn portCreate(_: [7]usize, result: *[3]usize) abi.PortCreateError!void {
 
 fn portWait(args: [7]usize, _: *[3]usize) abi.PortWaitError!void {
     const handle: abi.Handle = try .fromUsize(args[1]);
-    const obj = try getObj(args[1], .{ .wait = true, .read = true });
-    defer obj.release();
-    const port = obj.get(Port) orelse return error.BadHandleKind;
-
     const deadline_unresolved: abi.Deadline = @bitCast(args[2]);
     const deadline = deadline_unresolved.resolve(arch.time.getBootNs());
 
-    const user_packet: *allowzero align(1) abi.PortPacket = @ptrFromInt(args[3]);
+    arch.interrupt.disable();
+    const port = blk: {
+        const table = HandleTable.getCurrent();
+        table.lock.lockNoPreserveInt();
+        defer table.lock.unlockNoPreserveInt();
 
-    while (true) {
-        const packet = port.popQueued() orelse {
-            arch.interrupt.disable();
-            defer arch.interrupt.enable();
-            // TODO: fix lost wakeup if handle is closed
-            obj.signal_lock.lockNoPreserveInt();
-            const status, _ = obj.waitForSignalsLocked(handle, .{ .readable = true }, deadline);
+        const desc = table.getLocked(handle) orelse return error.BadHandle;
+        if (!desc.rights.wait or !desc.rights.read) return error.NoRight;
+        const port = desc.obj.get(Port) orelse return error.BadHandleKind;
 
-            switch (status) {
-                .triggered => continue,
-                .timeout => return error.Timeout,
-                .canceled => return error.Timeout,
-            }
-        };
+        desc.obj.acquire();
+        port.lock.lockNoPreserveInt();
+        break :blk port;
+    };
+    defer port.obj.release();
 
-        var abi_packet: abi.PortPacket = .{
-            .kind = switch (packet.kind) {
-                .signal => .signal,
-            },
-            .key = packet.key,
-            .payload = undefined,
-        };
+    const packet = try port.waitLocked(handle, deadline);
+    arch.interrupt.enable();
 
-        switch (packet.kind) {
-            .signal => {
-                const signal: *Port.SignalPacket = @fieldParentPtr("packet", packet);
+    var abi_packet: abi.PortPacket = .{
+        .kind = switch (packet.kind) {
+            .signal => .signal,
+        },
+        .key = packet.key,
+        .payload = undefined,
+    };
 
-                abi_packet.payload = .{ .signal = .{
-                    .trigger = signal.waiter.expected_signals,
-                    .observed = signal.observed,
-                } };
+    switch (packet.kind) {
+        .signal => {
+            const signal: *Port.SignalPacket = @fieldParentPtr("packet", packet);
 
-                gpa.destroy(signal);
-            },
-        }
+            abi_packet.payload = .{ .signal = .{
+                .trigger = signal.waiter.expected_signals,
+                .observed = signal.observed,
+            } };
 
-        if (!arch.copyToUser(std.mem.asBytes(user_packet), std.mem.asBytes(&abi_packet))) return error.Fault;
-        return;
+            gpa.destroy(signal);
+        },
     }
+
+    const user_packet: *allowzero align(1) abi.PortPacket = @ptrFromInt(args[3]);
+    if (!arch.copyToUser(std.mem.asBytes(user_packet), std.mem.asBytes(&abi_packet))) return error.Fault;
 }
 
 fn processCreate(_: [7]usize, result: *[3]usize) abi.ProcessCreateError!void {

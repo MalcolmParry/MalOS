@@ -366,6 +366,7 @@ pub fn portWait(port: abi.Handle, deadline: abi.Deadline, packet: *allowzero ali
         .bad_handle_kind => error.BadHandleKind,
         .no_right => error.NoRight,
         .fault => error.Fault,
+        .canceled => error.Canceled,
         else => unexpected(result[0]),
     };
 }
