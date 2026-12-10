@@ -192,11 +192,16 @@ pub fn mapVmoLocked(l4: *Table, vmo: *Vmo, vmo_first_page: usize, first_page: us
 
 pub fn unmap(l4: *Table, first_page: usize, page_count: usize) void {
     var l1: *Table = undefined;
-    for (0..page_count) |i| {
+    var i: usize = 0;
+    while (i < page_count) : (i += 1) {
         const page_index = first_page + i;
         const il1 = page_index & 0x1ff;
-        if (i == 0 or il1 == 0)
-            l1 = walk(l4, page_index);
+        if (i == 0 or il1 == 0) {
+            l1 = safeWalk(l4, page_index) orelse {
+                i += 512 - il1 - 1;
+                continue;
+            };
+        }
 
         l1.entries[il1] = .blank;
     }

@@ -100,7 +100,7 @@ fn init(initrd: []const u8, initrd_vmo: *Vmo) !noreturn {
     proc.as.root_vmar.obj.acquire();
     const vmar_h = try proc.handle_table.putLocked(.{
         .obj = &proc.as.root_vmar.obj,
-        .rights = .basic_rwx,
+        .rights = .default_vmar,
     });
 
     const serial_backend = try Resource.create(.klog_backend_serial);

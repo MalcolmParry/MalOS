@@ -134,8 +134,8 @@ pub fn main() !void {
         try lib.syscall.vmoRead(vmo, base + 3, &buffer);
         std.log.info("data in vmo: '{s}'", .{&buffer});
 
-        const map_ptr = try lib.syscall.vmarMap(lib.vmar, 0, vmo, 0, size, .{});
-        const map = map_ptr[0..size];
+        const map = try lib.syscall.vmarMap(lib.vmar, 0, vmo, 0, size, .{});
+        defer lib.syscall.vmarUnmap(lib.vmar, map) catch unreachable;
 
         std.log.info("data from vmo map: '{s}'", .{map[base + 3 ..][0..msg.len]});
     }

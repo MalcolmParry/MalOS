@@ -340,6 +340,26 @@ pub fn vmarMap(vmar: abi.Handle, vmar_offset: usize, vmo: abi.Handle, vmo_offset
     };
 }
 
+pub fn vmarUnmap(vmar: abi.Handle, range: []allowzero align(std.heap.page_size_min) u8) !void {
+    const result = syscall(.{
+        @backingInt(abi.Syscall.vmar_unmap),
+        @backingInt(vmar),
+        @intFromPtr(range.ptr),
+        range.len,
+    });
+
+    return switch (try readStatus(result[0])) {
+        .success => {},
+        .bad_handle => error.BadHandle,
+        .bad_handle_kind => error.BadHandleKind,
+        .bad_arg => error.BadArg,
+        .out_of_memory => error.OutOfMemory,
+        .not_found => error.NotFound,
+        .no_right => error.NoRight,
+        else => unexpected(result[0]),
+    };
+}
+
 pub fn portCreate() !abi.Handle {
     const result = syscall(.{@backingInt(abi.Syscall.port_create)});
 

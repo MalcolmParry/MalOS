@@ -38,6 +38,7 @@ const Error = error{
     BadState,
     Timeout,
     Canceled,
+    NotFound,
 };
 
 fn errorToStatus(err: Error) abi.Status {
@@ -59,6 +60,7 @@ fn errorToStatus(err: Error) abi.Status {
         Error.BadState => .bad_state,
         Error.Timeout => .timeout,
         Error.Canceled => .canceled,
+        Error.NotFound => .not_found,
     };
 }
 
@@ -90,6 +92,7 @@ pub fn handler(args: [7]usize) [4]usize {
         .vmo_get_size => &vmoGetSize,
 
         .vmar_map => &vmarMap,
+        .vmar_unmap => &vmarUnmap,
 
         .port_create => &portCreate,
         .port_wait => &portWait,
@@ -126,6 +129,17 @@ fn getObj(handle_usize: usize, required_rights: abi.Rights) !*Object {
     const desc = table.getLocked(h) orelse return error.BadHandle;
     if (!desc.rights.hasAll(required_rights)) return error.NoRight;
 
+    desc.obj.acquire();
+    return desc.obj;
+}
+
+fn getObjNoRights(handle_usize: usize) !*Object {
+    const h: abi.Handle = try .fromUsize(handle_usize);
+    const table = HandleTable.getCurrent();
+    const l = table.lock.lock();
+    defer l.unlock();
+
+    const desc = table.getLocked(h) orelse return error.BadHandle;
     desc.obj.acquire();
     return desc.obj;
 }
@@ -472,10 +486,7 @@ fn klogRead(args: [7]usize, result: *[3]usize) abi.KLogReadError!void {
 }
 
 fn klogDisableBackend(args: [7]usize, result: *[3]usize) abi.KLogDisableBackendError!void {
-    const obj = getObj(args[1], .{}) catch |err| return switch (err) {
-        error.NoRight => unreachable,
-        else => |x| x,
-    };
+    const obj = try getObjNoRights(args[1]);
     defer obj.release();
     const resource = obj.get(Resource) orelse return error.BadHandleKind;
 
@@ -539,10 +550,7 @@ fn vmoRead(args: [7]usize, _: *[3]usize) abi.VmoReadError!void {
 }
 
 fn vmoGetSize(args: [7]usize, result: *[3]usize) abi.VmoGetSizeError!void {
-    const obj = getObj(args[1], .{}) catch |err| return switch (err) {
-        error.NoRight => unreachable,
-        else => |x| x,
-    };
+    const obj = try getObjNoRights(args[1]);
     defer obj.release();
     const vmo = obj.get(Vmo) orelse return error.BadHandleKind;
     vmo.lock.lock();
@@ -566,12 +574,13 @@ fn vmarMap(args: [7]usize, result: *[3]usize) abi.VmarMapError!void {
     const vmo_page_offset = (vmo_offset + mem.page_size - 1) / mem.page_size;
     const page_count = (len + mem.page_size - 1) / mem.page_size;
 
-    const rights: abi.Rights = switch (opts.perm) {
+    var rights: abi.Rights = switch (opts.perm) {
         .ro => .{ .read = true },
         .rw => .{ .read = true, .write = true },
         .rx => .{ .read = true, .exec = true },
         _ => unreachable,
     };
+    rights.unmap = opts.placement == .fixed_overwrite;
 
     const vmar_obj = try getObj(args[1], rights);
     defer vmar_obj.release();
@@ -583,8 +592,6 @@ fn vmarMap(args: [7]usize, result: *[3]usize) abi.VmarMapError!void {
 
     vmar.lock.lock();
     defer vmar.lock.unlock();
-    vmo.lock.lock();
-    defer vmo.lock.unlock();
 
     const vmar_page_offset = blk: switch (opts.placement) {
         .normal => vmar.findGapLocked(page_count, null) orelse return error.NoGap,
@@ -593,12 +600,22 @@ fn vmarMap(args: [7]usize, result: *[3]usize) abi.VmarMapError!void {
             if (vmar_end > arch.layout.max_user_addr) return error.BadArg;
             const requested_vmar_page_offset = @divExact(requested_vmar_offset, mem.page_size);
 
-            // TODO: check for overwrite
+            switch (opts.placement) {
+                .fixed => if (vmar.isExistingLocked(requested_vmar_page_offset, page_count)) return error.NoGap,
+                .fixed_overwrite => vmar.unmapLocked(requested_vmar_page_offset, page_count) catch |err| switch (err) {
+                    error.NotFound => {},
+                    else => |x| return x,
+                },
+                else => unreachable,
+            }
 
             break :blk requested_vmar_page_offset;
         },
         _ => unreachable,
     };
+
+    vmo.lock.lock();
+    defer vmo.lock.unlock();
 
     try vmar.mapLocked(vmo, vmo_page_offset, vmar_page_offset, page_count, .{
         .w = rights.write,
@@ -606,6 +623,27 @@ fn vmarMap(args: [7]usize, result: *[3]usize) abi.VmarMapError!void {
     });
 
     result.* = .{ vmar_page_offset * mem.page_size, 0, 0 };
+}
+
+fn vmarUnmap(args: [7]usize, _: *[3]usize) abi.VmarUnmapError!void {
+    const vmar_obj = try getObj(args[1], .{ .unmap = true });
+    defer vmar_obj.release();
+    const vmar = vmar_obj.get(Vmar) orelse return error.BadHandleKind;
+
+    const addr = args[2];
+    const len = args[3];
+
+    if (addr % mem.page_size != 0) return error.BadArg;
+    if (len == 0) return error.BadArg;
+    const first_page = addr / mem.page_size;
+    const page_count = @divCeil(len, mem.page_size);
+
+    const end_page = std.math.add(usize, first_page, page_count) catch return error.BadArg;
+    if (end_page > arch.layout.max_user_addr / mem.page_size) return error.BadArg;
+
+    vmar.lock.lock();
+    defer vmar.lock.unlock();
+    try vmar.unmapLocked(first_page, page_count);
 }
 
 fn portCreate(_: [7]usize, result: *[3]usize) abi.PortCreateError!void {
@@ -687,7 +725,7 @@ fn processCreate(_: [7]usize, result: *[3]usize) abi.ProcessCreateError!void {
     proc.as.root_vmar.obj.acquire();
     const vmar_h = try handle_table.putLocked(.{
         .obj = &proc.as.root_vmar.obj,
-        .rights = .basic_rwx,
+        .rights = .default_vmar,
     });
 
     result.* = .{ @backingInt(proc_h), @backingInt(vmar_h), 0 };

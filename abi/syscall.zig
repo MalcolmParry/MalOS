@@ -32,6 +32,7 @@ pub const Syscall = enum(usize) {
     vmo_get_size,
 
     vmar_map,
+    vmar_unmap,
 
     port_create,
     port_wait,
@@ -72,6 +73,7 @@ pub const Status = enum(usize) {
     bad_state,
     timeout,
     canceled,
+    not_found,
 };
 
 pub const Handle = enum(u32) {
@@ -125,8 +127,9 @@ pub const Rights = packed struct(u32) {
     transfer_to: bool = false,
     manage_thread: bool = false,
     manage_process: bool = false,
+    unmap: bool = false,
 
-    unused: u22 = 0,
+    unused: u21 = 0,
     same: bool = false,
 
     pub const ro: Rights = .{ .read = true };
@@ -141,6 +144,8 @@ pub const Rights = packed struct(u32) {
     pub const basic_rx = basic.merge(rx);
     pub const basic_rwx = basic.merge(rwx);
     pub const basic_wo = basic.merge(wo);
+
+    pub const default_vmar = basic_rwx.merge(.{ .unmap = true });
 
     const Backing = u32;
     pub fn fromUsize(int: usize) !Rights {
@@ -387,6 +392,7 @@ pub const VmoReadError = error{ BadHandle, BadHandleKind, OutOfRange, NoRight, F
 pub const VmoGetSizeError = error{ BadHandle, BadHandleKind };
 
 pub const VmarMapError = error{ BadHandle, BadHandleKind, NoRight, BadArg, NotAligned, OutOfRange, NoGap, OutOfMemory };
+pub const VmarUnmapError = error{ BadHandle, BadHandleKind, BadArg, OutOfMemory, NotFound, NoRight };
 
 pub const PortCreateError = error{ OutOfMemory, TooManyHandles };
 pub const PortWaitError = error{ BadHandle, BadHandleKind, NoRight, Timeout, Fault, Canceled };
