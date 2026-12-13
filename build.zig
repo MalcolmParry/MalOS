@@ -136,9 +136,27 @@ fn addBuildStep(b: *Build, optimize: std.lang.Optimize, target: Build.ResolvedTa
         }),
     });
 
+    const pata = b.addExecutable(.{
+        .name = "pata",
+        .use_llvm = true,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("user/pata.zig"),
+            .target = user_target,
+            .optimize = optimize,
+            .pic = false,
+            .strip = !debug_info,
+            .omit_frame_pointer = !debug_info,
+            .imports = &.{
+                .{ .name = "lib", .module = lib },
+                .{ .name = "shared", .module = shared },
+            },
+        }),
+    });
+
     const initrd_dir = b.addWriteFiles();
     _ = initrd_dir.addCopyFile(init.getEmittedBin(), "init");
     _ = initrd_dir.addCopyFile(serial.getEmittedBin(), "serial");
+    _ = initrd_dir.addCopyFile(pata.getEmittedBin(), "pata");
 
     const initrd_tar = b.addSystemCommand(&.{
         "tar",

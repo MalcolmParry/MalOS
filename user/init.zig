@@ -28,19 +28,30 @@ pub fn main() !void {
     const initrd_size = try lib.syscall.vmoGetSize(initrd);
     const initrd_map = try lib.syscall.vmarMap(lib.vmar, 0, initrd, 0, initrd_size, .{});
 
-    const ioports = (lib.getResource(.x86_ioports, 0, 65536) orelse @panic("no ioports resource")).handle;
-    try lib.syscall.x86IoPortsAcquire(ioports, 0x1f0, 8);
-
-    const spawn_result = try lib.spawn(.{
+    const serial_spawn = try lib.spawn(.{
         .elf = (try shared.ustar.lookup(initrd_map, "serial")) orelse @panic("cant find serial driver"),
         .resources = &.{
             .{ .kind = .klog_backend_serial },
             .{ .kind = .x86_ioports, .base = 0x3f8, .len = 8 },
         },
     });
-    lib.syscall.handleClose(spawn_result.proc) catch unreachable;
-    lib.syscall.handleClose(spawn_result.vmar) catch unreachable;
-    const serial_dir = spawn_result.channel;
+    lib.syscall.handleClose(serial_spawn.proc) catch unreachable;
+    lib.syscall.handleClose(serial_spawn.vmar) catch unreachable;
+    const serial_dir = serial_spawn.channel;
+
+    const pata_spawn = try lib.spawn(.{
+        .elf = (try shared.ustar.lookup(initrd_map, "pata")) orelse @panic("cant find pata driver"),
+        .resources = &.{
+            .{ .kind = .x86_ioports, .base = 0x1f0, .len = 8 },
+            .{ .kind = .x86_ioports, .base = 0x3f6, .len = 1 },
+            .{ .kind = .x86_ioports, .base = 0x170, .len = 8 },
+            .{ .kind = .x86_ioports, .base = 0x376, .len = 1 },
+        },
+    });
+    lib.syscall.handleClose(pata_spawn.proc) catch unreachable;
+    lib.syscall.handleClose(pata_spawn.vmar) catch unreachable;
+    const pata_dir = pata_spawn.channel;
+    _ = pata_dir;
 
     {
         defer lib.syscall.handleClose(serial_dir) catch unreachable;
@@ -180,37 +191,6 @@ pub fn main() !void {
 
         lib.syscall.sleepUntil(.after(100 * std.time.ns_per_ms));
     }
-
-    const disk = getDrive(.{
-        .io_base = 0x1f0,
-        .kind = .master,
-    }) orelse return error.NoDisk;
-
-    var sector: [sector_size * 2]u8 = undefined;
-    try readSectors(disk, 1024 * 2 + 2, &sector);
-
-    const bytes_per_group = 2;
-    const groups_per_line = 8;
-    const lines = (sector_size * 2) / bytes_per_group / groups_per_line;
-
-    var buffer: [abi.syscall.max_klog_msg]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&buffer);
-
-    var offset: usize = 0;
-    for (0..lines) |_| {
-        try writer.print("\n", .{});
-
-        for (0..groups_per_line) |_| {
-            for (0..bytes_per_group) |_| {
-                try writer.print("{x:0>2}", .{sector[offset]});
-                offset += 1;
-            }
-
-            try writer.print(" ", .{});
-        }
-    }
-
-    std.log.info("ext2 superblock:{s}", .{writer.buffered()});
 }
 
 fn thing(x: lib.Handle) callconv(.{ .x86_64_sysv = .{} }) noreturn {
@@ -218,134 +198,4 @@ fn thing(x: lib.Handle) callconv(.{ .x86_64_sysv = .{} }) noreturn {
     std.log.info("object wait returned with {}", .{status});
 
     lib.syscall.threadExit();
-}
-
-const sector_size = 512;
-
-pub const Drive = struct {
-    io_base: u16,
-    kind: Kind,
-
-    pub const Kind = enum {
-        master,
-        slave,
-    };
-
-    pub const Desc = struct {
-        io_base: u16,
-        kind: Kind,
-    };
-};
-
-const Status = packed struct(u8) {
-    err: bool,
-    idx: bool,
-    corr: bool,
-    drq: bool,
-    srv: bool,
-    df: bool,
-    rdy: bool,
-    bsy: bool,
-};
-
-pub fn getDrive(desc: Drive.Desc) ?Drive {
-    const io_base = desc.io_base;
-    const kind = desc.kind;
-
-    outb(io_base + 6, switch (kind) {
-        .master => 0xa0,
-        .slave => 0xb0,
-    });
-
-    outb(io_base + 2, 0);
-    outb(io_base + 3, 0);
-    outb(io_base + 4, 0);
-    outb(io_base + 5, 0);
-
-    outb(io_base + 7, 0xec);
-    if (in(u8, io_base + 7) == 0) return null;
-
-    var timeout: u32 = 100_000;
-    while (in(Status, io_base + 7).bsy) {
-        timeout -= 1;
-        if (timeout == 0) return null;
-    }
-
-    if (in(u8, io_base + 4) != 0 or in(u8, io_base + 5) != 0) return null;
-
-    while (true) {
-        const status = in(Status, io_base + 7);
-
-        if (status.bsy) {
-            std.log.err("drive busy", .{});
-            return null;
-        }
-
-        if (status.err) {
-            std.log.err("drive error", .{});
-            return null;
-        }
-
-        if (status.drq) break;
-    }
-
-    var identity: [256]u16 = undefined;
-    repInsw(io_base, &identity);
-
-    if (identity[83] & (1 << 10) == 0) {
-        std.log.err("drive doesn't support lba48", .{});
-        return null;
-    }
-
-    const sector_count = blk: {
-        const w0: u64 = identity[100];
-        const w1: u64 = identity[101];
-        const w2: u64 = identity[102];
-        const w3: u64 = identity[103];
-        break :blk w0 | (w1 << 16) | (w2 << 32) | (w3 << 48);
-    };
-    _ = sector_count;
-
-    return .{
-        .io_base = io_base,
-        .kind = kind,
-    };
-}
-
-fn readSectors(drive: Drive, first_sector: u64, buffer: []u8) !void {
-    const sector_count = @divExact(buffer.len, sector_size);
-    const io_base = drive.io_base;
-    outb(io_base + 6, switch (drive.kind) {
-        .master => 0x40,
-        .slave => 0x50,
-    });
-
-    outb(io_base + 2, @truncate(sector_count >> 8));
-    outb(io_base + 3, @truncate(first_sector >> 24));
-    outb(io_base + 4, @truncate(first_sector >> 32));
-    outb(io_base + 5, @truncate(first_sector >> 40));
-
-    outb(io_base + 2, @truncate(sector_count));
-    outb(io_base + 3, @truncate(first_sector));
-    outb(io_base + 4, @truncate(first_sector >> 8));
-    outb(io_base + 5, @truncate(first_sector >> 16));
-
-    outb(io_base + 7, 0x24);
-
-    for (0..sector_count) |i| {
-        try poll(io_base);
-
-        const word_ptr: [*]align(1) u16 = @ptrCast(buffer.ptr + i * sector_size);
-        repInsw(io_base, word_ptr[0..256]);
-    }
-}
-
-fn poll(io_base: u16) !void {
-    while (true) {
-        const status = in(Status, io_base + 7);
-        if (status.bsy) continue;
-        if (status.err or status.df) return error.Io;
-        if (status.drq) return;
-        return error.Io;
-    }
 }
