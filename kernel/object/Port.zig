@@ -150,6 +150,8 @@ pub fn linkQueuedLocked(port: *Port, packet: *Packet) void {
         port.first_waiter = waiter.next;
         if (waiter.next) |next| {
             next.prev = null;
+        } else {
+            port.last_waiter = null;
         }
 
         assert(waiter.status == .pending);
