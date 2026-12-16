@@ -11,7 +11,7 @@ pub const FileKind = enum(u8) {
 };
 
 pub const Request = enum(u16) {
-    read_dir,
+    dir_read,
     _,
 };
 
@@ -23,11 +23,10 @@ pub const Result = enum(u16) {
 
 pub const ReplyHeader = extern struct {
     result: Result,
-    reserved: [6]u8 = @splat(0),
 };
 
-pub const ReadDir = extern struct {
-    request: Request = .read_dir,
+pub const DirRead = extern struct {
+    request: Request = .dir_read,
     reserved: [6]u8 = @splat(0),
     key: u64,
 
@@ -35,6 +34,7 @@ pub const ReadDir = extern struct {
     pub const end_key = std.math.maxInt(u64);
     pub const Reply = extern struct {
         header: ReplyHeader,
+        reserved: [6]u8 = @splat(0),
         next_key: u64,
     };
 };

@@ -124,9 +124,9 @@ fn handleMessage(msg: []align(16) const u8, key: Key) !void {
     const request: *const abi.fs.Request = @ptrCast(msg.ptr);
 
     switch (request.*) {
-        .read_dir => {
-            if (msg.len < @sizeOf(abi.fs.ReadDir)) return error.BadMessage;
-            const read_dir: *const abi.fs.ReadDir = @ptrCast(msg.ptr);
+        .dir_read => {
+            if (msg.len < @sizeOf(abi.fs.DirRead)) return error.BadMessage;
+            const read_dir: *const abi.fs.DirRead = @ptrCast(msg.ptr);
 
             var drive_mask = drive_available;
             if (read_dir.key > 3) {
@@ -138,9 +138,9 @@ fn handleMessage(msg: []align(16) const u8, key: Key) !void {
             var reply_buffer: [abi.syscall.max_channel_msg_bytes]u8 = undefined;
             var writer: std.Io.Writer = .fixed(&reply_buffer);
 
-            writer.writeStruct(abi.fs.ReadDir.Reply{
+            writer.writeStruct(abi.fs.DirRead.Reply{
                 .header = .{ .result = .success },
-                .next_key = abi.fs.ReadDir.end_key,
+                .next_key = abi.fs.DirRead.end_key,
             }, .native) catch unreachable;
 
             while (drive_mask.findFirstSet()) |i| {

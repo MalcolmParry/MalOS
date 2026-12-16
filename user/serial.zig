@@ -91,13 +91,13 @@ pub fn main() !void {
 
                 const request_id: *abi.fs.Request = @ptrCast(msg.ptr);
                 switch (request_id.*) {
-                    .read_dir => {
+                    .dir_read => {
                         var reply_buffer: [4096]u8 = undefined;
                         var writer: std.Io.Writer = .fixed(&reply_buffer);
 
-                        writer.writeStruct(abi.fs.ReadDir.Reply{
+                        writer.writeStruct(abi.fs.DirRead.Reply{
                             .header = .{ .result = .success },
-                            .next_key = abi.fs.ReadDir.end_key,
+                            .next_key = abi.fs.DirRead.end_key,
                         }, .native) catch unreachable;
 
                         const name = "com1";
