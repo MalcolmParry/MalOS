@@ -68,13 +68,13 @@ fn memcpyNoFault() callconv(.naked) void {
     );
 }
 
-pub fn maybeHandleFault(state: *align(1) arch.cpu.State, fault_addr: usize) void {
-    if (state.rip != @intFromPtr(&memcpy_fault_ip)) return;
-    if (fault_addr >= arch.layout.max_user_addr) return;
+pub fn maybeHandleFault(state: *align(1) arch.cpu.State, fault_addr: usize) bool {
+    if (state.rip != @intFromPtr(&memcpy_fault_ip)) return false;
+    if (fault_addr >= arch.layout.max_user_addr) return false;
 
     state.rax = 0;
     state.rip = state.rdx;
-    state.restore();
+    return true;
 }
 
 extern const memcpy_fault_ip: anyopaque;

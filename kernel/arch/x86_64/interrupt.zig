@@ -329,7 +329,7 @@ fn maybeHandleUserPageFault(state: *align(1) arch.cpu.State, fault_addr: usize) 
         return true;
     }
 
-    user_copy.maybeHandleFault(state, fault_addr);
+    if (user_copy.maybeHandleFault(state, fault_addr)) return true;
     return false;
 }
 
