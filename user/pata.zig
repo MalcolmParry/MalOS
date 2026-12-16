@@ -6,6 +6,7 @@ const abi = lib.abi;
 const outb = shared.arch.outb;
 const in = shared.arch.in;
 const repInsw = shared.arch.repInsw;
+const assert = std.debug.assert;
 const sector_size = 512;
 
 pub const panic = std.debug.FullPanic(lib.panic);
@@ -17,14 +18,14 @@ comptime {
     _ = lib;
 }
 
+var drives: [4]Drive = undefined;
+var drive_available: std.bit_set.Static(4) = .empty;
+
 pub fn main() !void {
     const channels = [_]Channel{
         .{ .cmd_base = 0x1f0, .ctrl_port = 0x3f6 },
         .{ .cmd_base = 0x170, .ctrl_port = 0x376 },
     };
-
-    var drives: [4]Drive = undefined;
-    var drive_available: std.bit_set.Static(4) = .empty;
 
     for (channels, 0..) |channel, i| {
         const command_ports = (lib.getResource(.x86_ioports, channel.cmd_base, 8) orelse {
@@ -47,13 +48,127 @@ pub fn main() !void {
             drive.desc = .{ .channel = channel, .master = j == 0 };
 
             const available = initDrive(drive);
-            if (available) {
-                drive_available.set(id);
-                log.info("found {f}, {Bi}", .{ drive.desc, drive.sector_count * sector_size });
-            }
+            if (!available) continue;
+
+            drive_available.set(id);
+            log.info("found {f}, {Bi}", .{ drive.desc, drive.sector_count * sector_size });
+        }
+    }
+
+    const port = try lib.syscall.portCreate();
+    try lib.syscall.objectWaitAsync(lib.parent_channel, port, .{ .peer_closed = true, .readable = true }, @bitCast(Key{ .handle = lib.parent_channel, .is_dir = true }));
+
+    var open_channels: usize = 1;
+    while (true) {
+        if (open_channels == 0) {
+            log.info("all channels have closed, exiting", .{});
+            lib.syscall.threadExit();
+        }
+
+        var packet: abi.syscall.PortPacket = undefined;
+        try lib.syscall.portWait(port, .never, &packet);
+        const key: Key = @bitCast(packet.key);
+
+        switch (packet.kind) {
+            .signal => {
+                const signal = &packet.payload.signal;
+                if (signal.observed.peer_closed) {
+                    lib.syscall.handleClose(key.handle) catch unreachable;
+                    open_channels -= 1;
+                    continue;
+                }
+
+                var msg_size: usize = undefined;
+                var msg_handle_count: usize = undefined;
+                var msg_buffer: [abi.syscall.max_channel_msg_bytes]u8 align(16) = undefined;
+                lib.syscall.channelReceive(key.handle, &msg_buffer, &.{}, &msg_size, &msg_handle_count) catch {
+                    lib.syscall.handleClose(key.handle) catch unreachable;
+                    open_channels -= 1;
+                    continue;
+                };
+
+                handleMessage(msg_buffer[0..msg_size], key) catch |err| switch (err) {
+                    error.BadMessage, error.Failed => {
+                        lib.syscall.handleClose(key.handle) catch unreachable;
+                        open_channels -= 1;
+                        continue;
+                    },
+                    else => |x| {
+                        const reply: abi.fs.ReplyHeader = .{
+                            .result = switch (x) {
+                                error.NotSupported => .not_supported,
+                            },
+                        };
+
+                        lib.syscall.channelSend(key.handle, std.mem.asBytes(&reply), &.{}) catch {
+                            lib.syscall.handleClose(key.handle) catch unreachable;
+                            open_channels -= 1;
+                            continue;
+                        };
+                    },
+                };
+
+                lib.syscall.objectWaitAsync(key.handle, port, signal.trigger, @bitCast(key)) catch {
+                    lib.syscall.handleClose(key.handle) catch unreachable;
+                    open_channels -= 1;
+                    continue;
+                };
+            },
+            _ => unreachable,
         }
     }
 }
+
+fn handleMessage(msg: []align(16) const u8, key: Key) !void {
+    if (msg.len < @sizeOf(abi.fs.Request)) return error.BadMessage;
+    const request: *const abi.fs.Request = @ptrCast(msg.ptr);
+
+    switch (request.*) {
+        .read_dir => {
+            if (msg.len < @sizeOf(abi.fs.ReadDir)) return error.BadMessage;
+            const read_dir: *const abi.fs.ReadDir = @ptrCast(msg.ptr);
+
+            var drive_mask = drive_available;
+            if (read_dir.key > 3) {
+                drive_mask = .empty;
+            } else for (0..read_dir.key) |i| {
+                drive_mask.unset(i);
+            }
+
+            var reply_buffer: [abi.syscall.max_channel_msg_bytes]u8 = undefined;
+            var writer: std.Io.Writer = .fixed(&reply_buffer);
+
+            writer.writeStruct(abi.fs.ReadDir.Reply{
+                .header = .{ .result = .success },
+                .next_key = abi.fs.ReadDir.end_key,
+            }, .native) catch unreachable;
+
+            while (drive_mask.findFirstSet()) |i| {
+                drive_mask.unset(i);
+
+                const entry_align = std.mem.Alignment.@"8";
+                assert(entry_align.check(writer.end));
+
+                writer.writeStruct(abi.fs.DirEntry{
+                    .entry_len = @intCast(entry_align.forward(@sizeOf(abi.fs.DirEntry) + 1)),
+                    .name_len = 1,
+                    .kind = .block_device,
+                }, .native) catch unreachable;
+                writer.writeByte('0' + @as(u8, @intCast(i))) catch unreachable;
+                writer.splatByteAll(0, entry_align.forward(writer.end) - writer.end) catch unreachable;
+            }
+
+            lib.syscall.channelSend(key.handle, writer.buffered(), &.{}) catch return error.Failed;
+        },
+        else => return error.NotSupported,
+    }
+}
+
+const Key = packed struct(u64) {
+    handle: lib.Handle,
+    unused: u31 = 0,
+    is_dir: bool,
+};
 
 const Channel = struct {
     cmd_base: u16,

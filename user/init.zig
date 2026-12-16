@@ -38,6 +38,7 @@ pub fn main() !void {
     lib.syscall.handleClose(serial_spawn.proc) catch unreachable;
     lib.syscall.handleClose(serial_spawn.vmar) catch unreachable;
     const serial_dir = serial_spawn.channel;
+    _ = serial_dir;
 
     const pata_spawn = try lib.spawn(.{
         .elf = (try shared.ustar.lookup(initrd_map, "pata")) orelse @panic("cant find pata driver"),
@@ -51,21 +52,21 @@ pub fn main() !void {
     lib.syscall.handleClose(pata_spawn.proc) catch unreachable;
     lib.syscall.handleClose(pata_spawn.vmar) catch unreachable;
     const pata_dir = pata_spawn.channel;
-    _ = pata_dir;
 
     {
-        defer lib.syscall.handleClose(serial_dir) catch unreachable;
+        const dir = pata_dir;
+        defer lib.syscall.handleClose(dir) catch unreachable;
 
         const read_dir_msg: abi.fs.ReadDir = .{ .key = abi.fs.ReadDir.start_key };
-        try lib.syscall.channelSend(serial_dir, std.mem.asBytes(&read_dir_msg), &.{});
+        try lib.syscall.channelSend(dir, std.mem.asBytes(&read_dir_msg), &.{});
 
         var reply_buffer: [abi.syscall.max_channel_msg_bytes]u8 align(8) = undefined;
         var data_size: usize = 0;
         while (true) {
             var handle_count: usize = 0;
-            lib.syscall.channelReceive(serial_dir, &reply_buffer, &.{}, &data_size, &handle_count) catch |err| switch (err) {
+            lib.syscall.channelReceive(dir, &reply_buffer, &.{}, &data_size, &handle_count) catch |err| switch (err) {
                 error.IsEmpty => {
-                    _, const observed = try lib.syscall.objectWait(serial_dir, .{ .readable = true, .peer_closed = true }, .never);
+                    _, const observed = try lib.syscall.objectWait(dir, .{ .readable = true, .peer_closed = true }, .never);
                     if (observed.peer_closed) @panic("serial directory closed");
                     continue;
                 },

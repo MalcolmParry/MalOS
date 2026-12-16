@@ -6,6 +6,7 @@ pub const FileKind = enum(u8) {
     vmo_backed,
     dir,
     tty,
+    block_device,
     _,
 };
 
