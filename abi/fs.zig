@@ -1,4 +1,11 @@
 const std = @import("std");
+const syscall = @import("syscall.zig");
+
+pub const max_path = 4096;
+
+comptime {
+    std.debug.assert(@sizeOf(DirTraverse) + max_path <= syscall.max_channel_msg_bytes);
+}
 
 pub const FileKind = enum(u8) {
     none,
@@ -11,6 +18,7 @@ pub const FileKind = enum(u8) {
 };
 
 pub const Request = enum(u16) {
+    dir_traverse,
     dir_read,
     _,
 };
@@ -18,11 +26,26 @@ pub const Request = enum(u16) {
 pub const Result = enum(u16) {
     success,
     not_supported,
+    not_found,
+    wrong_type,
+    no_resources,
     _,
 };
 
 pub const ReplyHeader = extern struct {
     result: Result,
+    request: Request,
+    reserved: [4]u8 = @splat(0),
+};
+
+pub const DirTraverse = extern struct {
+    request: Request = .dir_traverse,
+
+    pub const Reply = extern struct {
+        header: ReplyHeader,
+        kind: FileKind,
+        reserved: [7]u8 = @splat(0),
+    };
 };
 
 pub const DirRead = extern struct {
@@ -34,7 +57,6 @@ pub const DirRead = extern struct {
     pub const end_key = std.math.maxInt(u64);
     pub const Reply = extern struct {
         header: ReplyHeader,
-        reserved: [6]u8 = @splat(0),
         next_key: u64,
     };
 };

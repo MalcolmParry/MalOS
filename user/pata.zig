@@ -18,6 +18,11 @@ comptime {
     _ = lib;
 }
 
+var port: lib.Handle = undefined;
+var used_slots: usize = 1;
+var slots: [64]Slot = undefined;
+var first_free_slot: ?u32 = 1;
+
 var drives: [4]Drive = undefined;
 var drive_available: std.bit_set.Static(4) = .empty;
 
@@ -55,62 +60,87 @@ pub fn main() !void {
         }
     }
 
-    const port = try lib.syscall.portCreate();
-    try lib.syscall.objectWaitAsync(lib.parent_channel, port, .{ .peer_closed = true, .readable = true }, @bitCast(Key{ .handle = lib.parent_channel, .is_dir = true }));
+    for (slots[1..], 2..) |*slot, next| {
+        slot.* = .{
+            .gen = 0,
+            .handle = .invalid,
+            .data = .{ .free = if (next < slots.len) @intCast(next) else null },
+        };
+    }
 
-    var open_channels: usize = 1;
+    slots[0] = .{
+        .gen = 0,
+        .handle = lib.parent_channel,
+        .data = .dir,
+    };
+
+    port = try lib.syscall.portCreate();
+    try lib.syscall.objectWaitAsync(lib.parent_channel, port, .{ .peer_closed = true, .readable = true }, @bitCast(Key{ .slot = 0, .gen = 0 }));
+
     while (true) {
-        if (open_channels == 0) {
+        if (used_slots == 0) {
             log.info("all channels have closed, exiting", .{});
             lib.syscall.threadExit();
         }
 
         var packet: abi.syscall.PortPacket = undefined;
         try lib.syscall.portWait(port, .never, &packet);
+
         const key: Key = @bitCast(packet.key);
+        const slot = key.getSlot() orelse continue;
+        const handle = slot.handle;
 
         switch (packet.kind) {
             .signal => {
                 const signal = &packet.payload.signal;
-                if (signal.observed.peer_closed) {
-                    lib.syscall.handleClose(key.handle) catch unreachable;
-                    open_channels -= 1;
-                    continue;
-                }
 
                 var msg_size: usize = undefined;
                 var msg_handle_count: usize = undefined;
                 var msg_buffer: [abi.syscall.max_channel_msg_bytes]u8 align(16) = undefined;
-                lib.syscall.channelReceive(key.handle, &msg_buffer, &.{}, &msg_size, &msg_handle_count) catch {
-                    lib.syscall.handleClose(key.handle) catch unreachable;
-                    open_channels -= 1;
+                var msg_handle_buffer: [abi.syscall.max_channel_msg_handles]abi.syscall.HandleReceive = undefined;
+                lib.syscall.channelReceive(handle, &msg_buffer, &msg_handle_buffer, &msg_size, &msg_handle_count) catch {
+                    key.close();
                     continue;
                 };
 
-                handleMessage(msg_buffer[0..msg_size], key) catch |err| switch (err) {
-                    error.BadMessage, error.Failed => {
-                        lib.syscall.handleClose(key.handle) catch unreachable;
-                        open_channels -= 1;
+                const msg = msg_buffer[0..msg_size];
+                const handles = msg_handle_buffer[0..msg_handle_count];
+                defer for (handles) |recv| {
+                    if (recv.handle == .invalid) continue;
+                    lib.syscall.handleClose(recv.handle) catch unreachable;
+                };
+
+                if (msg.len < @sizeOf(abi.fs.Request)) {
+                    key.close();
+                    continue;
+                }
+                const request: *const abi.fs.Request = @ptrCast(msg.ptr);
+
+                handleMessage(request.*, msg, handles, key) catch |err| switch (err) {
+                    error.Silent => {},
+                    error.CloseConnection,
+                    => {
+                        key.close();
                         continue;
                     },
                     else => |x| {
                         const reply: abi.fs.ReplyHeader = .{
                             .result = switch (x) {
                                 error.NotSupported => .not_supported,
+                                error.WrongType => .wrong_type,
                             },
+                            .request = request.*,
                         };
 
-                        lib.syscall.channelSend(key.handle, std.mem.asBytes(&reply), &.{}) catch {
-                            lib.syscall.handleClose(key.handle) catch unreachable;
-                            open_channels -= 1;
+                        lib.syscall.channelSend(handle, std.mem.asBytes(&reply), &.{}) catch {
+                            key.close();
                             continue;
                         };
                     },
                 };
 
-                lib.syscall.objectWaitAsync(key.handle, port, signal.trigger, @bitCast(key)) catch {
-                    lib.syscall.handleClose(key.handle) catch unreachable;
-                    open_channels -= 1;
+                lib.syscall.objectWaitAsync(handle, port, signal.trigger, @bitCast(key)) catch {
+                    key.close();
                     continue;
                 };
             },
@@ -119,13 +149,56 @@ pub fn main() !void {
     }
 }
 
-fn handleMessage(msg: []align(16) const u8, key: Key) !void {
-    if (msg.len < @sizeOf(abi.fs.Request)) return error.BadMessage;
-    const request: *const abi.fs.Request = @ptrCast(msg.ptr);
+fn handleMessage(request: abi.fs.Request, msg: []align(16) const u8, handles: []abi.syscall.HandleReceive, key: Key) !void {
+    const slot = key.getSlot().?;
 
-    switch (request.*) {
+    switch (request) {
+        .dir_traverse => {
+            if (msg.len < @sizeOf(abi.fs.DirTraverse)) return error.CloseConnection;
+            const dir_traverse: *const abi.fs.DirTraverse = @ptrCast(msg.ptr);
+            _ = dir_traverse;
+
+            const path = msg[@sizeOf(abi.fs.DirTraverse)..];
+            if (handles.len != 1) return error.CloseConnection;
+
+            const receive = &handles[0];
+            if (receive.kind != .channel or !receive.rights.hasAll(.{ .read = true, .write = true })) return error.CloseConnection;
+
+            const child = receive.handle;
+            receive.handle = .invalid;
+
+            if (slot.data != .dir) return sendEpitaph(child, .{ .result = .wrong_type, .request = .dir_traverse });
+
+            if (path.len != 1 or path[0] < '0' or path[0] - '0' > 3 or !drive_available.isSet(path[0] - '0'))
+                return sendEpitaph(child, .{ .result = .not_found, .request = .dir_traverse });
+
+            const new_slot, const new_key = allocSlot() catch return sendEpitaph(child, .{ .result = .no_resources, .request = .dir_traverse });
+
+            const disk_id = path[0] - '0';
+            new_slot.* = .{
+                .gen = new_slot.gen,
+                .handle = child,
+                .data = .{ .bd = .{
+                    .id = @intCast(disk_id),
+                    .first_sector = 0,
+                    .sector_count = drives[disk_id].sector_count,
+                } },
+            };
+
+            const reply: abi.fs.DirTraverse.Reply = .{ .header = .{ .result = .success, .request = .dir_traverse }, .kind = .block_device };
+            lib.syscall.channelSend(child, std.mem.asBytes(&reply), &.{}) catch {
+                new_key.close();
+                return;
+            };
+
+            lib.syscall.objectWaitAsync(child, port, .{ .readable = true, .peer_closed = true }, @bitCast(new_key)) catch {
+                new_key.close();
+                return;
+            };
+        },
         .dir_read => {
-            if (msg.len < @sizeOf(abi.fs.DirRead)) return error.BadMessage;
+            if (slot.data != .dir) return error.WrongType;
+            if (msg.len < @sizeOf(abi.fs.DirRead)) return error.CloseConnection;
             const read_dir: *const abi.fs.DirRead = @ptrCast(msg.ptr);
 
             var drive_mask = drive_available;
@@ -139,7 +212,7 @@ fn handleMessage(msg: []align(16) const u8, key: Key) !void {
             var writer: std.Io.Writer = .fixed(&reply_buffer);
 
             writer.writeStruct(abi.fs.DirRead.Reply{
-                .header = .{ .result = .success },
+                .header = .{ .result = .success, .request = request },
                 .next_key = abi.fs.DirRead.end_key,
             }, .native) catch unreachable;
 
@@ -158,16 +231,69 @@ fn handleMessage(msg: []align(16) const u8, key: Key) !void {
                 writer.splatByteAll(0, entry_align.forward(writer.end) - writer.end) catch unreachable;
             }
 
-            lib.syscall.channelSend(key.handle, writer.buffered(), &.{}) catch return error.Failed;
+            lib.syscall.channelSend(slot.handle, writer.buffered(), &.{}) catch return error.CloseConnection;
         },
         else => return error.NotSupported,
     }
 }
 
+fn sendEpitaph(channel: lib.Handle, reply: abi.fs.ReplyHeader) error{Silent} {
+    lib.syscall.channelSend(channel, std.mem.asBytes(&reply), &.{}) catch {};
+    lib.syscall.handleClose(channel) catch unreachable;
+    return error.Silent;
+}
+
+fn allocSlot() !struct { *Slot, Key } {
+    const id = first_free_slot orelse return error.OutOfMemory;
+    const slot = &slots[id];
+    first_free_slot = slot.data.free;
+    used_slots += 1;
+
+    slot.handle = undefined;
+    slot.data = undefined;
+    return .{ slot, .{ .slot = id, .gen = slot.gen } };
+}
+
 const Key = packed struct(u64) {
+    slot: u32,
+    gen: u32,
+
+    fn getSlot(key: Key) ?*Slot {
+        const slot = &slots[key.slot];
+        if (slot.gen != key.gen) return null;
+        return slot;
+    }
+
+    fn close(key: Key) void {
+        const slot = key.getSlot() orelse return;
+        assert(slot.data != .free);
+        lib.syscall.handleClose(slot.handle) catch unreachable;
+
+        slot.* = .{
+            .gen = slot.gen +% 1,
+            .handle = .invalid,
+            .data = .{ .free = first_free_slot },
+        };
+
+        first_free_slot = key.slot;
+        used_slots -= 1;
+    }
+};
+
+const Slot = struct {
+    gen: u32,
     handle: lib.Handle,
-    unused: u31 = 0,
-    is_dir: bool,
+    data: union(enum) {
+        free: ?u32,
+        dir,
+        bd: Bd,
+    },
+
+    const Bd = struct {
+        id: u2,
+        first_sector: u64,
+        sector_count: u64,
+    };
 };
 
 const Channel = struct {

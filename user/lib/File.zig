@@ -13,6 +13,64 @@ pub fn close(file: File) void {
     if (file.data_handle != .invalid) syscall.handleClose(file.data_handle) catch unreachable;
 }
 
+pub fn dirTraverse(file: File, path: []const u8) !File {
+    if (file.kind != .dir) return error.WrongType;
+    if (path.len > abi.fs.max_path) return error.TooLong;
+
+    const h0, var h1 = try syscall.channelCreatePair();
+    errdefer syscall.handleClose(h0) catch unreachable;
+    errdefer if (h1 != .invalid) syscall.handleClose(h1) catch unreachable;
+
+    var buffer: [@sizeOf(abi.fs.DirTraverse) + abi.fs.max_path]u8 align(@alignOf(abi.fs.DirTraverse)) = undefined;
+    const dir_traverse: *abi.fs.DirTraverse = @ptrCast(&buffer);
+    dir_traverse.* = .{};
+
+    const path_buffer = buffer[@sizeOf(abi.fs.DirTraverse)..];
+    @memcpy(path_buffer[0..path.len], path);
+
+    const msg = buffer[0 .. @sizeOf(abi.fs.DirTraverse) + path.len];
+    syscall.channelSend(file.control_channel, msg, &.{.{
+        .handle = h1,
+        .rights = .{ .same = true },
+        .op = .transfer,
+    }}) catch |err| return switch (err) {
+        error.BadHandle, error.BadHandleKind, error.TooBig, error.Fault, error.NoRight => unreachable,
+        error.OutOfMemory, error.PeerClosed, error.Unexpected => |x| x,
+    };
+
+    h1 = .invalid;
+    _ = syscall.objectWait(h0, .{ .peer_closed = true, .readable = true }, .never) catch unreachable;
+
+    var reply: abi.fs.DirTraverse.Reply = undefined;
+    var reply_size: usize = undefined;
+    var reply_handles: usize = undefined;
+    syscall.channelReceive(h0, std.mem.asBytes(&reply), &.{}, &reply_size, &reply_handles) catch |err| return switch (err) {
+        error.BadHandle, error.BadHandleKind, error.Fault, error.NoRight => unreachable,
+        error.TooBig => error.BadMessage,
+        // TODO: make this syscall return peer closed instead of translating here
+        error.IsEmpty => error.PeerClosed,
+        error.OutOfMemory, error.TooManyHandles, error.Unexpected => |x| x,
+    };
+
+    if (reply_size < @sizeOf(abi.fs.ReplyHeader)) return error.BadMessage;
+    return switch (reply.header.result) {
+        .success => {
+            if (reply_size != @sizeOf(abi.fs.DirTraverse.Reply)) return error.BadMessage;
+
+            return .{
+                .kind = reply.kind,
+                .control_channel = h0,
+                .data_handle = .invalid,
+            };
+        },
+        .not_supported => error.NotSupported,
+        .not_found => error.NotFound,
+        .wrong_type => error.WrongType,
+        .no_resources => error.NoResources,
+        _ => error.Unexpected,
+    };
+}
+
 pub fn dirRead(file: File) !DirReader {
     if (file.kind != .dir) return error.WrongType;
     return .{ .channel = file.control_channel };
@@ -66,7 +124,7 @@ pub const DirReader = struct {
                 r.offset = @sizeOf(abi.fs.DirRead.Reply);
             },
             .not_supported => error.NotSupported,
-            _ => error.Unexpected,
+            else => error.Unexpected,
         };
     }
 };

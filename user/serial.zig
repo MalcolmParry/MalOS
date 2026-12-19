@@ -96,7 +96,7 @@ pub fn main() !void {
                         var writer: std.Io.Writer = .fixed(&reply_buffer);
 
                         writer.writeStruct(abi.fs.DirRead.Reply{
-                            .header = .{ .result = .success },
+                            .header = .{ .result = .success, .request = .dir_read },
                             .next_key = abi.fs.DirRead.end_key,
                         }, .native) catch unreachable;
 
@@ -114,7 +114,7 @@ pub fn main() !void {
                         };
                     },
                     else => {
-                        const reply: abi.fs.ReplyHeader = .{ .result = .not_supported };
+                        const reply: abi.fs.ReplyHeader = .{ .result = .not_supported, .request = request_id.* };
                         lib.syscall.channelSend(lib.parent_channel, std.mem.asBytes(&reply), &.{}) catch {
                             lib.syscall.handleClose(lib.parent_channel) catch unreachable;
                         };

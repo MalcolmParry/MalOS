@@ -54,12 +54,15 @@ pub fn main() !void {
     const pata_dir = pata_spawn.channel;
 
     {
-        const file: lib.File = .{ .kind = .dir, .control_channel = pata_dir };
-        defer file.close();
+        const dir: lib.File = .{ .kind = .dir, .control_channel = pata_dir };
+        defer dir.close();
 
-        var reader = try file.dirRead();
+        var reader = try dir.dirRead();
         while (try reader.next()) |entry| {
             std.log.info("found file named '{s}' of type {}", .{ entry.name, entry.kind });
+
+            const bd = try dir.dirTraverse(entry.name);
+            defer bd.close();
         }
     }
 
