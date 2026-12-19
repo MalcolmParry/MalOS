@@ -8,7 +8,7 @@ pub fn build(b: *Build) !void {
         .abi = .none,
         .cpu_arch = .x86_64,
         .ofmt = .elf,
-        .cpu_model = .{ .explicit = &std.Target.x86.cpu.penryn },
+        .cpu_model = .{ .explicit = &std.Target.x86.cpu.ivybridge },
     };
 
     const Feature = std.Target.x86.Feature;
@@ -98,7 +98,7 @@ fn addBuildStep(b: *Build, optimize: std.lang.Optimize, target: Build.ResolvedTa
         .abi = .none,
         .cpu_arch = .x86_64,
         .ofmt = .elf,
-        .cpu_model = .{ .explicit = &std.Target.x86.cpu.penryn },
+        .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v2 },
     });
 
     const init = b.addExecutable(.{
@@ -301,23 +301,26 @@ fn addRunStep(b: *Build) !void {
     const mem = b.option([]const u8, "mem", "qemu: memory allocated to vm (default 32mb)") orelse "32M";
     const int_log = b.option(bool, "int-log", "qemu: log interrupts and cpu resets (default false)") orelse false;
     const kvm = b.option(bool, "kvm", "qemu: use kvm (default true unless int-log)") orelse !int_log;
-    const cpus = b.option(u32, "cpus", "qemu: number of cores to use (default 4)") orelse 4;
+    const cpus = b.option(u32, "cpus", "qemu: number of cores to use (default 8)") orelse 8;
     const gdb = b.option(bool, "gdb", "qemu: use gdb (default false)") orelse false;
 
     const run_step = b.step("run", "Run the iso in qemu");
     const run = b.addSystemCommand(&.{
         // zig fmt: off
         "qemu-system-x86_64",
-        // "-machine", "q35",
-        "-cpu", "Penryn",
+        "-machine", "q35,sata=off",
+        "-cpu", "IvyBridge-IBRS",
         "-nodefaults",
         // "-D", "qemu.log",
         "--no-reboot",
         "--no-shutdown",
         "-m", mem,
         "-smp", b.fmt("{}", .{cpus}),
-        "-drive", "file=disk.img,format=raw,if=ide,id=disk0",
-        // "-device", "intel-iommu",
+        "-device", "intel-iommu",
+
+        "-device", "piix3-ide,addr=1f.2",
+        "-drive", "if=none,file=disk.img,format=raw,id=disk0",
+        "-device", "ide-hd,drive=disk0",
         // zig fmt: on
     });
     run.setCwd(.{ .relative = .{ .base = .install_prefix } });
