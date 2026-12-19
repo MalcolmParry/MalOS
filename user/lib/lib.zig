@@ -6,6 +6,7 @@ pub const syscall = @import("syscall.zig");
 pub const loadElf = @import("spawn.zig").loadElf;
 pub const spawn = @import("spawn.zig").spawn;
 pub const File = @import("File.zig");
+pub const FileServer = @import("FileServer.zig");
 
 pub var binds: []const abi.proc_args.Bind = &.{};
 pub var resources: []const abi.proc_args.Resource = &.{};

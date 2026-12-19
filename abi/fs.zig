@@ -29,6 +29,7 @@ pub const Result = enum(u16) {
     not_found,
     wrong_type,
     no_resources,
+    bad_message,
     _,
 };
 

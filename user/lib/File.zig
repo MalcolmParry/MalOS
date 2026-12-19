@@ -67,7 +67,7 @@ pub fn dirTraverse(file: File, path: []const u8) !File {
         .not_found => error.NotFound,
         .wrong_type => error.WrongType,
         .no_resources => error.NoResources,
-        _ => error.Unexpected,
+        .bad_message, _ => error.Unexpected,
     };
 }
 

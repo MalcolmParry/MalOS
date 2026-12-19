@@ -18,10 +18,8 @@ comptime {
     _ = lib;
 }
 
-var port: lib.Handle = undefined;
-var used_slots: usize = 1;
+var fs_slots: [64]lib.FileServer.Slot = undefined;
 var slots: [64]Slot = undefined;
-var first_free_slot: ?u32 = 1;
 
 var drives: [4]Drive = undefined;
 var drive_available: std.bit_set.Static(4) = .empty;
@@ -60,234 +58,55 @@ pub fn main() !void {
         }
     }
 
-    for (slots[1..], 2..) |*slot, next| {
-        slot.* = .{
-            .gen = 0,
-            .handle = .invalid,
-            .data = .{ .free = if (next < slots.len) @intCast(next) else null },
-        };
-    }
+    slots[0] = .dir;
+    try lib.FileServer.host(.{
+        .channel = lib.parent_channel,
+        .slots = &fs_slots,
+        .vtable = &.{
+            .dir_traverse = &dirTraverse,
+            .dir_read = &dirRead,
+        },
+    });
 
-    slots[0] = .{
-        .gen = 0,
-        .handle = lib.parent_channel,
-        .data = .dir,
+    log.info("all channels have closed, exiting", .{});
+}
+
+fn dirTraverse(_: *lib.FileServer, parent_slot: u32, child_slot: u32, path: []const u8) !abi.fs.FileKind {
+    if (slots[parent_slot] != .dir) return error.WrongType;
+    if (path.len != 1 or path[0] < '0') return error.NotFound;
+
+    const id = path[0] - '0';
+    if (id > 3 or !drive_available.isSet(id)) return error.NotFound;
+
+    slots[child_slot] = .{ .bd = .{
+        .id = @intCast(id),
+        .first_sector = 0,
+        .sector_count = drives[id].sector_count,
+    } };
+
+    return .block_device;
+}
+
+fn dirRead(_: *lib.FileServer, slot: u32, key: u64, name_buffer: []u8) !lib.FileServer.DirEntry {
+    if (slots[slot] != .dir) return error.WrongType;
+    if (key > 3) return error.End;
+    if (name_buffer.len < 1) return error.TooBig;
+
+    const id = blk: for (key..4) |i| {
+        if (drive_available.isSet(i)) break :blk i;
+    } else return error.End;
+
+    name_buffer[0] = '0' + @as(u8, @intCast(id));
+    return .{
+        .next_key = if (id + 1 > 3) abi.fs.DirRead.end_key else id + 1,
+        .name_len = 1,
+        .kind = .block_device,
     };
-
-    port = try lib.syscall.portCreate();
-    try lib.syscall.objectWaitAsync(lib.parent_channel, port, .{ .peer_closed = true, .readable = true }, @bitCast(Key{ .slot = 0, .gen = 0 }));
-
-    while (true) {
-        if (used_slots == 0) {
-            log.info("all channels have closed, exiting", .{});
-            lib.syscall.threadExit();
-        }
-
-        var packet: abi.syscall.PortPacket = undefined;
-        try lib.syscall.portWait(port, .never, &packet);
-
-        const key: Key = @bitCast(packet.key);
-        const slot = key.getSlot() orelse continue;
-        const handle = slot.handle;
-
-        switch (packet.kind) {
-            .signal => {
-                const signal = &packet.payload.signal;
-
-                var msg_size: usize = undefined;
-                var msg_handle_count: usize = undefined;
-                var msg_buffer: [abi.syscall.max_channel_msg_bytes]u8 align(16) = undefined;
-                var msg_handle_buffer: [abi.syscall.max_channel_msg_handles]abi.syscall.HandleReceive = undefined;
-                lib.syscall.channelReceive(handle, &msg_buffer, &msg_handle_buffer, &msg_size, &msg_handle_count) catch {
-                    key.close();
-                    continue;
-                };
-
-                const msg = msg_buffer[0..msg_size];
-                const handles = msg_handle_buffer[0..msg_handle_count];
-                defer for (handles) |recv| {
-                    if (recv.handle == .invalid) continue;
-                    lib.syscall.handleClose(recv.handle);
-                };
-
-                if (msg.len < @sizeOf(abi.fs.Request)) {
-                    key.close();
-                    continue;
-                }
-                const request: *const abi.fs.Request = @ptrCast(msg.ptr);
-
-                handleMessage(request.*, msg, handles, key) catch |err| switch (err) {
-                    error.Silent => {},
-                    error.CloseConnection,
-                    => {
-                        key.close();
-                        continue;
-                    },
-                    else => |x| {
-                        const reply: abi.fs.ReplyHeader = .{
-                            .result = switch (x) {
-                                error.NotSupported => .not_supported,
-                                error.WrongType => .wrong_type,
-                            },
-                            .request = request.*,
-                        };
-
-                        lib.syscall.channelSend(handle, std.mem.asBytes(&reply), &.{}) catch {
-                            key.close();
-                            continue;
-                        };
-                    },
-                };
-
-                lib.syscall.objectWaitAsync(handle, port, signal.trigger, @bitCast(key)) catch {
-                    key.close();
-                    continue;
-                };
-            },
-            _ => unreachable,
-        }
-    }
 }
 
-fn handleMessage(request: abi.fs.Request, msg: []align(16) const u8, handles: []abi.syscall.HandleReceive, key: Key) !void {
-    const slot = key.getSlot().?;
-
-    switch (request) {
-        .dir_traverse => {
-            if (msg.len < @sizeOf(abi.fs.DirTraverse)) return error.CloseConnection;
-            const dir_traverse: *const abi.fs.DirTraverse = @ptrCast(msg.ptr);
-            _ = dir_traverse;
-
-            const path = msg[@sizeOf(abi.fs.DirTraverse)..];
-            if (handles.len != 1) return error.CloseConnection;
-
-            const receive = &handles[0];
-            if (receive.kind != .channel or !receive.rights.hasAll(.{ .read = true, .write = true })) return error.CloseConnection;
-
-            const child = receive.handle;
-            receive.handle = .invalid;
-
-            if (slot.data != .dir) return sendEpitaph(child, .{ .result = .wrong_type, .request = .dir_traverse });
-
-            if (path.len != 1 or path[0] < '0' or path[0] - '0' > 3 or !drive_available.isSet(path[0] - '0'))
-                return sendEpitaph(child, .{ .result = .not_found, .request = .dir_traverse });
-
-            const new_slot, const new_key = allocSlot() catch return sendEpitaph(child, .{ .result = .no_resources, .request = .dir_traverse });
-
-            const disk_id = path[0] - '0';
-            new_slot.* = .{
-                .gen = new_slot.gen,
-                .handle = child,
-                .data = .{ .bd = .{
-                    .id = @intCast(disk_id),
-                    .first_sector = 0,
-                    .sector_count = drives[disk_id].sector_count,
-                } },
-            };
-
-            const reply: abi.fs.DirTraverse.Reply = .{ .header = .{ .result = .success, .request = .dir_traverse }, .kind = .block_device };
-            lib.syscall.channelSend(child, std.mem.asBytes(&reply), &.{}) catch {
-                new_key.close();
-                return;
-            };
-
-            lib.syscall.objectWaitAsync(child, port, .{ .readable = true, .peer_closed = true }, @bitCast(new_key)) catch {
-                new_key.close();
-                return;
-            };
-        },
-        .dir_read => {
-            if (slot.data != .dir) return error.WrongType;
-            if (msg.len < @sizeOf(abi.fs.DirRead)) return error.CloseConnection;
-            const read_dir: *const abi.fs.DirRead = @ptrCast(msg.ptr);
-
-            var drive_mask = drive_available;
-            if (read_dir.key > 3) {
-                drive_mask = .empty;
-            } else for (0..read_dir.key) |i| {
-                drive_mask.unset(i);
-            }
-
-            var reply_buffer: [abi.syscall.max_channel_msg_bytes]u8 = undefined;
-            var writer: std.Io.Writer = .fixed(&reply_buffer);
-
-            writer.writeStruct(abi.fs.DirRead.Reply{
-                .header = .{ .result = .success, .request = request },
-                .next_key = abi.fs.DirRead.end_key,
-            }, .native) catch unreachable;
-
-            while (drive_mask.findFirstSet()) |i| {
-                drive_mask.unset(i);
-
-                const entry_align = std.mem.Alignment.@"8";
-                assert(entry_align.check(writer.end));
-
-                writer.writeStruct(abi.fs.DirEntry{
-                    .entry_len = @intCast(entry_align.forward(@sizeOf(abi.fs.DirEntry) + 1)),
-                    .name_len = 1,
-                    .kind = .block_device,
-                }, .native) catch unreachable;
-                writer.writeByte('0' + @as(u8, @intCast(i))) catch unreachable;
-                writer.splatByteAll(0, entry_align.forward(writer.end) - writer.end) catch unreachable;
-            }
-
-            lib.syscall.channelSend(slot.handle, writer.buffered(), &.{}) catch return error.CloseConnection;
-        },
-        else => return error.NotSupported,
-    }
-}
-
-fn sendEpitaph(channel: lib.Handle, reply: abi.fs.ReplyHeader) error{Silent} {
-    lib.syscall.channelSend(channel, std.mem.asBytes(&reply), &.{}) catch {};
-    lib.syscall.handleClose(channel);
-    return error.Silent;
-}
-
-fn allocSlot() !struct { *Slot, Key } {
-    const id = first_free_slot orelse return error.OutOfMemory;
-    const slot = &slots[id];
-    first_free_slot = slot.data.free;
-    used_slots += 1;
-
-    slot.handle = undefined;
-    slot.data = undefined;
-    return .{ slot, .{ .slot = id, .gen = slot.gen } };
-}
-
-const Key = packed struct(u64) {
-    slot: u32,
-    gen: u32,
-
-    fn getSlot(key: Key) ?*Slot {
-        const slot = &slots[key.slot];
-        if (slot.gen != key.gen) return null;
-        return slot;
-    }
-
-    fn close(key: Key) void {
-        const slot = key.getSlot() orelse return;
-        assert(slot.data != .free);
-        lib.syscall.handleClose(slot.handle);
-
-        slot.* = .{
-            .gen = slot.gen +% 1,
-            .handle = .invalid,
-            .data = .{ .free = first_free_slot },
-        };
-
-        first_free_slot = key.slot;
-        used_slots -= 1;
-    }
-};
-
-const Slot = struct {
-    gen: u32,
-    handle: lib.Handle,
-    data: union(enum) {
-        free: ?u32,
-        dir,
-        bd: Bd,
-    },
+const Slot = union(enum) {
+    dir,
+    bd: Bd,
 
     const Bd = struct {
         id: u2,
