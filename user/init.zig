@@ -35,8 +35,8 @@ pub fn main() !void {
             .{ .kind = .x86_ioports, .base = 0x3f8, .len = 8 },
         },
     });
-    lib.syscall.handleClose(serial_spawn.proc) catch unreachable;
-    lib.syscall.handleClose(serial_spawn.vmar) catch unreachable;
+    lib.syscall.handleClose(serial_spawn.proc);
+    lib.syscall.handleClose(serial_spawn.vmar);
     const serial_dir = serial_spawn.channel;
     _ = serial_dir;
 
@@ -49,8 +49,8 @@ pub fn main() !void {
             .{ .kind = .x86_ioports, .base = 0x376, .len = 1 },
         },
     });
-    lib.syscall.handleClose(pata_spawn.proc) catch unreachable;
-    lib.syscall.handleClose(pata_spawn.vmar) catch unreachable;
+    lib.syscall.handleClose(pata_spawn.proc);
+    lib.syscall.handleClose(pata_spawn.vmar);
     const pata_dir = pata_spawn.channel;
 
     {
@@ -69,8 +69,8 @@ pub fn main() !void {
     {
         const h0, const h1 = try lib.syscall.channelCreatePair();
         defer {
-            lib.syscall.handleClose(h0) catch @panic("failed to close handle");
-            lib.syscall.handleClose(h1) catch @panic("failed to close handle");
+            lib.syscall.handleClose(h0);
+            lib.syscall.handleClose(h1);
         }
 
         try lib.syscall.channelSend(h0, "msg from channel", &.{});
@@ -85,8 +85,8 @@ pub fn main() !void {
     {
         const h0, const h1 = try lib.syscall.socketCreatePair();
         defer {
-            lib.syscall.handleClose(h0) catch @panic("failed to close handle");
-            lib.syscall.handleClose(h1) catch @panic("failed to close handle");
+            lib.syscall.handleClose(h0);
+            lib.syscall.handleClose(h1);
         }
 
         var msg_to_send: []const u8 = "message from socket";
@@ -103,7 +103,7 @@ pub fn main() !void {
     {
         const size = 64 * 1024;
         const vmo = try lib.syscall.vmoCreate(size);
-        defer lib.syscall.handleClose(vmo) catch @panic("failed to close handle");
+        defer lib.syscall.handleClose(vmo);
 
         const base = 4090;
         const msg = "message written to vmo";
@@ -120,12 +120,12 @@ pub fn main() !void {
 
     {
         const port = try lib.syscall.portCreate();
-        defer lib.syscall.handleClose(port) catch unreachable;
+        defer lib.syscall.handleClose(port);
 
         const h0, const h1 = try lib.syscall.socketCreatePair();
         defer {
-            lib.syscall.handleClose(h0) catch unreachable;
-            lib.syscall.handleClose(h1) catch unreachable;
+            lib.syscall.handleClose(h0);
+            lib.syscall.handleClose(h1);
         }
 
         _ = try lib.syscall.socketSend(h0, "hello world");
@@ -139,14 +139,14 @@ pub fn main() !void {
 
     {
         const thing2 = try lib.syscall.portCreate();
-        defer lib.syscall.handleClose(thing2) catch unreachable;
+        defer lib.syscall.handleClose(thing2);
 
         const thread = try lib.syscall.threadCreate(lib.proc);
-        defer lib.syscall.handleClose(thread) catch unreachable;
+        defer lib.syscall.handleClose(thread);
 
         const stack = blk: {
             const vmo = try lib.syscall.vmoCreate(2 * 1024 * 1024);
-            defer lib.syscall.handleClose(vmo) catch unreachable;
+            defer lib.syscall.handleClose(vmo);
             break :blk try lib.syscall.vmarMap(lib.vmar, 0, vmo, 0, 2 * 1024 * 1024, .{ .perm = .rw });
         };
 

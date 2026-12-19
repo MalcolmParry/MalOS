@@ -28,7 +28,7 @@ pub fn loadElf(vmar: Handle, elf: []const u8) !LoadElfResult {
         const offset_from_page = ph.vaddr % page_size;
 
         const vmo = try lib.syscall.vmoCreate(ph.memsz + offset_from_page);
-        defer lib.syscall.handleClose(vmo) catch unreachable;
+        defer lib.syscall.handleClose(vmo);
 
         try lib.syscall.vmoWrite(vmo, offset_from_page, elf[ph.offset..][0..ph.filesz]);
 
@@ -56,27 +56,27 @@ pub const SpawnInfo = struct {
 pub fn spawn(info: SpawnInfo) !SpawnResult {
     const channel_0, var channel_1 = try lib.syscall.channelCreatePair();
     errdefer {
-        lib.syscall.handleClose(channel_0) catch unreachable;
-        if (channel_1 != .invalid) lib.syscall.handleClose(channel_1) catch unreachable;
+        lib.syscall.handleClose(channel_0);
+        if (channel_1 != .invalid) lib.syscall.handleClose(channel_1);
     }
 
     const proc, const vmar = try lib.syscall.processCreate();
     errdefer {
-        lib.syscall.handleClose(proc) catch unreachable;
-        lib.syscall.handleClose(vmar) catch unreachable;
+        lib.syscall.handleClose(proc);
+        lib.syscall.handleClose(vmar);
     }
 
     const load_elf_result = try loadElf(vmar, info.elf);
 
     const stack_size = 2 * 1024 * 1024;
     const stack_vmo = try lib.syscall.vmoCreate(stack_size);
-    defer lib.syscall.handleClose(stack_vmo) catch unreachable;
+    defer lib.syscall.handleClose(stack_vmo);
     const stack = try lib.syscall.vmarMap(vmar, 0, stack_vmo, 0, stack_size, .{ .perm = .rw });
 
     const resource_offset = std.mem.Alignment.of(abi.proc_args.Resource).forward(@sizeOf(abi.proc_args.Header));
     const args_size = resource_offset + @sizeOf(abi.proc_args.Resource) * info.resources.len;
     const args_vmo = try lib.syscall.vmoCreate(args_size);
-    defer lib.syscall.handleClose(args_vmo) catch unreachable;
+    defer lib.syscall.handleClose(args_vmo);
 
     var child_handles: [5]Handle = undefined;
     try lib.syscall.processTransferHandles(proc, &.{
@@ -138,7 +138,7 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
         var transfers_written: usize = 0;
         errdefer for (resource_transfers[0..transfers_written]) |transfer| {
             if (transfer.op == .duplicate) continue;
-            lib.syscall.handleClose(transfer.handle) catch unreachable;
+            lib.syscall.handleClose(transfer.handle);
         };
 
         for (descs, resource_transfers[0..descs.len]) |desc, *transfer| {
@@ -175,7 +175,7 @@ pub fn spawn(info: SpawnInfo) !SpawnResult {
     }
 
     const thread = try lib.syscall.threadCreate(proc);
-    defer lib.syscall.handleClose(thread) catch unreachable;
+    defer lib.syscall.handleClose(thread);
 
     try lib.syscall.threadStart(thread, &.{
         .ip = load_elf_result.entry,

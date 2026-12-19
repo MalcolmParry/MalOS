@@ -17,7 +17,7 @@ pub fn _start(args_vmo_i: usize) callconv(.{ .x86_64_sysv = .{} }) noreturn {
     lib.klog = header.stderr.data_handle;
 
     const args = lib.syscall.vmarMap(lib.vmar, 0, args_vmo, 0, args_size, .{}) catch @panic("failed to map process args");
-    lib.syscall.handleClose(args_vmo) catch unreachable;
+    lib.syscall.handleClose(args_vmo);
 
     if (header.resource_count > 0) {
         lib.resources = @as([*]abi.proc_args.Resource, @ptrCast(@alignCast(args.ptr + header.resource_offset)))[0..header.resource_count];

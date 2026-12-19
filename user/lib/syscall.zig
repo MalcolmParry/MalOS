@@ -2,7 +2,16 @@ const std = @import("std");
 const builtin = @import("builtin");
 const abi = @import("abi").syscall;
 
-pub fn handleClose(handle: abi.Handle) !void {
+pub fn handleClose(handle: abi.Handle) void {
+    const result = syscall(.{
+        @backingInt(abi.Syscall.handle_close),
+        @backingInt(handle),
+    });
+
+    expectSuccess(result[0]);
+}
+
+pub fn handleCloseFallible(handle: abi.Handle) !void {
     const result = syscall(.{
         @backingInt(abi.Syscall.handle_close),
         @backingInt(handle),

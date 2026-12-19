@@ -9,8 +9,8 @@ control_channel: Handle,
 data_handle: Handle = .invalid,
 
 pub fn close(file: File) void {
-    syscall.handleClose(file.control_channel) catch unreachable;
-    if (file.data_handle != .invalid) syscall.handleClose(file.data_handle) catch unreachable;
+    syscall.handleClose(file.control_channel);
+    if (file.data_handle != .invalid) syscall.handleClose(file.data_handle);
 }
 
 pub fn dirTraverse(file: File, path: []const u8) !File {
@@ -18,8 +18,8 @@ pub fn dirTraverse(file: File, path: []const u8) !File {
     if (path.len > abi.fs.max_path) return error.TooLong;
 
     const h0, var h1 = try syscall.channelCreatePair();
-    errdefer syscall.handleClose(h0) catch unreachable;
-    errdefer if (h1 != .invalid) syscall.handleClose(h1) catch unreachable;
+    errdefer syscall.handleClose(h0);
+    errdefer if (h1 != .invalid) syscall.handleClose(h1);
 
     var buffer: [@sizeOf(abi.fs.DirTraverse) + abi.fs.max_path]u8 align(@alignOf(abi.fs.DirTraverse)) = undefined;
     const dir_traverse: *abi.fs.DirTraverse = @ptrCast(&buffer);

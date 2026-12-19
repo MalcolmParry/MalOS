@@ -107,7 +107,7 @@ pub fn main() !void {
                 const handles = msg_handle_buffer[0..msg_handle_count];
                 defer for (handles) |recv| {
                     if (recv.handle == .invalid) continue;
-                    lib.syscall.handleClose(recv.handle) catch unreachable;
+                    lib.syscall.handleClose(recv.handle);
                 };
 
                 if (msg.len < @sizeOf(abi.fs.Request)) {
@@ -239,7 +239,7 @@ fn handleMessage(request: abi.fs.Request, msg: []align(16) const u8, handles: []
 
 fn sendEpitaph(channel: lib.Handle, reply: abi.fs.ReplyHeader) error{Silent} {
     lib.syscall.channelSend(channel, std.mem.asBytes(&reply), &.{}) catch {};
-    lib.syscall.handleClose(channel) catch unreachable;
+    lib.syscall.handleClose(channel);
     return error.Silent;
 }
 
@@ -267,7 +267,7 @@ const Key = packed struct(u64) {
     fn close(key: Key) void {
         const slot = key.getSlot() orelse return;
         assert(slot.data != .free);
-        lib.syscall.handleClose(slot.handle) catch unreachable;
+        lib.syscall.handleClose(slot.handle);
 
         slot.* = .{
             .gen = slot.gen +% 1,

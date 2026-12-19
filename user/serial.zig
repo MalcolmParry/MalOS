@@ -55,7 +55,7 @@ pub fn main() !void {
             },
             1 => {
                 if (packet.payload.signal.observed.peer_closed) {
-                    lib.syscall.handleClose(lib.parent_channel) catch unreachable;
+                    lib.syscall.handleClose(lib.parent_channel);
                     continue;
                 }
 
@@ -66,12 +66,12 @@ pub fn main() !void {
                 lib.syscall.channelReceive(lib.parent_channel, &msg_buffer, &.{}, &data_size, &handle_count) catch |err| switch (err) {
                     error.IsEmpty => {
                         lib.syscall.objectWaitAsync(lib.parent_channel, port, .{ .readable = true, .peer_closed = true }, 1) catch {
-                            lib.syscall.handleClose(lib.parent_channel) catch unreachable;
+                            lib.syscall.handleClose(lib.parent_channel);
                         };
                         continue;
                     },
                     error.TooBig => {
-                        lib.syscall.handleClose(lib.parent_channel) catch unreachable;
+                        lib.syscall.handleClose(lib.parent_channel);
                         continue;
                     },
                     else => |x| return x,
@@ -79,13 +79,13 @@ pub fn main() !void {
 
                 lib.syscall.objectWaitAsync(lib.parent_channel, port, .{ .readable = true, .peer_closed = true }, 1) catch |err| {
                     std.log.err("{} while trying to wait on client handle, closing", .{err});
-                    lib.syscall.handleClose(lib.parent_channel) catch unreachable;
+                    lib.syscall.handleClose(lib.parent_channel);
                     continue;
                 };
 
                 const msg = msg_buffer[0..data_size];
                 if (msg.len < @sizeOf(abi.fs.Request)) {
-                    lib.syscall.handleClose(lib.parent_channel) catch unreachable;
+                    lib.syscall.handleClose(lib.parent_channel);
                     continue;
                 }
 
@@ -110,13 +110,13 @@ pub fn main() !void {
                         writer.splatByteAll(0, std.mem.Alignment.@"8".forward(writer.end) - writer.end) catch unreachable;
 
                         lib.syscall.channelSend(lib.parent_channel, writer.buffered(), &.{}) catch {
-                            lib.syscall.handleClose(lib.parent_channel) catch unreachable;
+                            lib.syscall.handleClose(lib.parent_channel);
                         };
                     },
                     else => {
                         const reply: abi.fs.ReplyHeader = .{ .result = .not_supported, .request = request_id.* };
                         lib.syscall.channelSend(lib.parent_channel, std.mem.asBytes(&reply), &.{}) catch {
-                            lib.syscall.handleClose(lib.parent_channel) catch unreachable;
+                            lib.syscall.handleClose(lib.parent_channel);
                         };
                     },
                 }
