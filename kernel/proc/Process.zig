@@ -102,7 +102,9 @@ pub fn unlinkLiveThread(proc: *Process, thread: *Thread) void {
 
     const l2 = proc.handle_table.lock.lock();
     l2.unlock();
+
     proc.handle_table.deinit(proc.obj.id);
     proc.arch_specific.deinit();
     proc.as.root_vmar.obj.release();
+    proc.obj.updateSignals(.{ .terminated = true }, .{});
 }

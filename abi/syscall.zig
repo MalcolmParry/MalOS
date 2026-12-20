@@ -182,7 +182,8 @@ pub const Signals = packed struct(u32) {
     peer_closed: bool = false,
     readable: bool = false,
     writable: bool = false,
-    reserved: u29 = 0,
+    terminated: bool = false,
+    reserved: u28 = 0,
 
     const Backing = u32;
     pub fn fromUsize(int: usize) !Signals {

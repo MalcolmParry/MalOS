@@ -150,6 +150,7 @@ pub fn startWrapped(thread: *Thread, func: anytype, args: std.meta.ArgsTuple(@Ty
 }
 
 pub fn exitCurrent() noreturn {
+    Thread.current().obj.updateSignals(.{ .terminated = true }, .{});
     scheduler.schedule(.dead);
     unreachable;
 }
