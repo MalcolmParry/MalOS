@@ -75,10 +75,12 @@ pub const PerTask = struct {
 
 pub const PerProcess = struct {
     io_map: [2]pmm.Index,
+    running_cpu_mask: PerCpu.Mask,
 
     pub fn init(per_proc: *PerProcess) void {
         per_proc.* = .{
             .io_map = .{ pmm.onePage(), pmm.onePage() },
+            .running_cpu_mask = .empty,
         };
     }
 
@@ -89,31 +91,36 @@ pub const PerProcess = struct {
     }
 };
 
-pub fn prepareThreadSwitch(new: *Thread, maybe_old: ?*Thread) void {
+pub fn prepareThreadSwitch(prev: *Thread, next: *Thread) void {
     const pc = PerCpu.get();
 
-    const old_proc = if (maybe_old) |old| old.proc else null;
-    if (new != maybe_old) {
-        const stack = new.stack.?;
-        gdt.setKernelStackPtr(@intFromPtr(stack.ptr + stack.len));
-
-        if (maybe_old) |old|
-            old.arch_specific.simd_state.save();
-        new.arch_specific.simd_state.load();
-
-        if (new.proc != old_proc) {
-            if (old_proc) |proc| _ = proc.as.cpu_mask.unset(pc.id, .monotonic);
-            if (new.proc) |proc| {
-                _ = proc.as.cpu_mask.set(pc.id, .monotonic);
-                proc.as.table.use();
-            } else {
-                arch.paging.getGlobalKernelTable().use();
-            }
-        }
+    if (prev.proc != next.proc) {
+        if (prev.proc) |proc| _ = proc.arch_specific.running_cpu_mask.unset(pc.id, .monotonic);
+        if (next.proc) |proc| _ = proc.arch_specific.running_cpu_mask.set(pc.id, .seq_cst);
     }
 
-    if (new.proc) |proc| {
+    if (next.proc) |proc| {
         gdt.setIoMap(proc.arch_specific.io_map);
+    }
+
+    if (next == prev) return;
+    const stack = next.stack.?;
+    gdt.setKernelStackPtr(@intFromPtr(stack.ptr + stack.len));
+
+    prev.arch_specific.simd_state.save();
+    next.arch_specific.simd_state.load();
+
+    const prev_as = if (prev.proc) |proc| proc.as else null;
+    const next_as = if (next.proc) |proc| proc.as else null;
+
+    if (prev_as != next_as) {
+        if (prev_as) |as| _ = as.cpu_mask.unset(pc.id, .monotonic);
+        if (next_as) |as| {
+            _ = as.cpu_mask.set(pc.id, .seq_cst);
+            as.table.use();
+        } else {
+            arch.paging.getGlobalKernelTable().use();
+        }
     }
 }
 

@@ -974,7 +974,7 @@ fn x86IoPortsAcquire(args: [7]usize, _: *[3]usize) abi.X86IoPortsAcquireError!vo
         arch.gdt.setIoMap(proc.arch_specific.io_map);
 
         arch.cpu.memoryBarrier();
-        var mask = proc.running_cpu_mask.load(.acquire);
+        var mask = proc.arch_specific.running_cpu_mask.load(.acquire);
         mask.unset(PerCpu.get().id);
 
         while (mask.findFirstSet()) |cpu| {

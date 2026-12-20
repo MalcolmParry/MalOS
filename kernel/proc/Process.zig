@@ -19,7 +19,6 @@ lock: IrqSpinlock,
 state: State,
 /// owned by lock
 first_thread: ?*Thread,
-running_cpu_mask: PerCpu.Mask,
 
 pub const State = enum {
     initial,
@@ -51,7 +50,6 @@ pub fn create() !*Process {
         .lock = .init,
         .state = .initial,
         .first_thread = null,
-        .running_cpu_mask = .empty,
     };
 
     proc.arch_specific.init();

@@ -5,6 +5,7 @@ const IrqSpinlock = @import("../sync/IrqSpinlock.zig");
 const assert = std.debug.assert;
 const Thread = @import("Thread.zig");
 const boot_info = @import("../boot_info.zig");
+const stack_alloc = @import("../mem/stack_alloc.zig");
 
 pub var idle_mask: PerCpu.Mask = .empty;
 pub var lock: IrqSpinlock = .init;
@@ -12,10 +13,15 @@ var first_sleeping: ?*Thread = null;
 var first_ready: ?*Thread = null;
 var last_ready: ?*Thread = null;
 
+var reaper: *Thread = undefined;
+var first_to_reap: ?*Thread = null;
+
 pub fn init() !void {
     const idle_thread = try Thread.spawn(idleThread, .{});
     unlinkReady(idle_thread);
     PerCpu.bsp.thread.idle = idle_thread;
+
+    reaper = try Thread.spawn(reaperThread, .{});
 
     const boot: *Thread = try .create(null);
     boot.state = .running;
@@ -95,13 +101,21 @@ pub fn scheduleLockHeld(next_state: Thread.State) bool {
 
     const last = Thread.current();
     assert(last.state == .running);
+    assert(last.prev == null);
+    assert(last.next == null);
 
     last.state = next_state;
     switch (next_state) {
-        .dead, .running, .initial => unreachable,
+        .running, .initial => unreachable,
         .blocked => {},
         .sleeping => linkSleeping(last),
         .ready => linkReady(last),
+        .dead => {
+            last.next = first_to_reap;
+            first_to_reap = last;
+
+            if (reaper.state == .blocked) wakeLocked(reaper);
+        },
     }
 
     const next = chooseThread();
@@ -122,7 +136,10 @@ pub fn scheduleLockHeld(next_state: Thread.State) bool {
 pub fn wake(thread: *Thread) void {
     const l = lock.lock();
     defer l.unlock();
+    wakeLocked(thread);
+}
 
+pub fn wakeLocked(thread: *Thread) void {
     switch (thread.state) {
         .blocked => {},
         .sleeping => {
@@ -162,20 +179,12 @@ pub fn rescheduleFirstIdle() void {
     }
 }
 
-pub fn prepareThreadSwitch(now: u64, prev: ?*Thread, next: *Thread) void {
+pub fn prepareThreadSwitch(now: u64, prev: *Thread, next: *Thread) void {
     const pc = PerCpu.get();
     pc.thread.current = next;
     updateIdleState(next);
 
-    if (prev) |x| if (x.proc) |proc| {
-        _ = proc.running_cpu_mask.unset(pc.id, .monotonic);
-    };
-
-    if (next.proc) |proc| {
-        _ = proc.running_cpu_mask.set(pc.id, .seq_cst);
-    }
-
-    arch.cpu.prepareThreadSwitch(next, prev);
+    arch.cpu.prepareThreadSwitch(prev, next);
     setPreemptionTimer(now, next == pc.thread.idle);
 }
 
@@ -311,4 +320,27 @@ fn linkSleeping(t: *Thread) void {
 
 fn idleThread() noreturn {
     arch.spinWait();
+}
+
+fn reaperThread() noreturn {
+    while (true) {
+        const l = lock.lock();
+        const thread = first_to_reap orelse {
+            assert(scheduleLockHeld(.blocked));
+            continue;
+        };
+
+        first_to_reap = thread.next;
+        l.unlock();
+
+        if (thread.proc) |proc| {
+            thread.proc = null;
+            proc.unlinkLiveThread(thread);
+            proc.obj.release();
+        }
+
+        if (thread.stack.?.ptr != boot_info.boot_stack.ptr) stack_alloc.free(thread.stack.?);
+        thread.stack = null;
+        thread.obj.release();
+    }
 }

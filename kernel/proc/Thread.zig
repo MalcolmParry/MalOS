@@ -51,7 +51,6 @@ pub const State = union(enum) {
 pub const CpuLocal = struct {
     current: *Thread,
     idle: *Thread,
-    last_stack: ?[]mem.Page = null,
     preempt_disable_count: u32 = 0,
     should_preempt: bool = false,
 };
@@ -151,39 +150,8 @@ pub fn startWrapped(thread: *Thread, func: anytype, args: std.meta.ArgsTuple(@Ty
 }
 
 pub fn exitCurrent() noreturn {
-    const l = scheduler.lock.lock();
-    arch.paging.getGlobalKernelTable().use();
-    var pc = PerCpu.get();
-    const thread = pc.thread.current;
-
-    assert(thread.state == .running);
-    if (thread.proc) |proc| {
-        thread.proc = null;
-        _ = proc.running_cpu_mask.unset(pc.id, .monotonic);
-        _ = proc.as.cpu_mask.unset(pc.id, .monotonic);
-        l.unlock();
-        proc.unlinkLiveThread(thread);
-        proc.obj.release();
-        _ = scheduler.lock.lock();
-        pc = PerCpu.get();
-    }
-
-    if (pc.thread.last_stack) |last| stack_alloc.free(last);
-    pc.thread.last_stack = if (thread.stack.?.ptr == boot_info.boot_stack.ptr) null else thread.stack;
-    thread.stack = null;
-
-    thread.state = .dead;
-    thread.obj.release();
-
-    const now = arch.time.getBootNsOrdered();
-    scheduler.wakeSleeping(now);
-    const next = scheduler.chooseThread();
-    next.state = .running;
-    scheduler.prepareThreadSwitch(now, null, next);
-
-    const s = next.cpu_state.?;
-    next.cpu_state = null;
-    s.restoreAndUnlock();
+    scheduler.schedule(.dead);
+    unreachable;
 }
 
 const ThreadFn = fn (arg: usize) callconv(arch.cpu.thread_callconv) noreturn;
