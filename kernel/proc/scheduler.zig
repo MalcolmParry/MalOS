@@ -327,6 +327,7 @@ fn reaperThread() noreturn {
         const l = lock.lock();
         const thread = first_to_reap orelse {
             assert(scheduleLockHeld(.blocked));
+            arch.interrupt.enable();
             continue;
         };
 
