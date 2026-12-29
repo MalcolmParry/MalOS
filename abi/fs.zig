@@ -15,11 +15,20 @@ pub const FileKind = enum(u8) {
     tty,
     block_device,
     _,
+
+    pub fn hasDataHandle(kind: FileKind) bool {
+        return switch (kind) {
+            .klog, .vmo_backed, .tty => true,
+            else => false,
+        };
+    }
 };
 
 pub const Request = enum(u16) {
     dir_traverse,
     dir_read,
+
+    bd_read,
     _,
 };
 
@@ -30,6 +39,9 @@ pub const Result = enum(u16) {
     wrong_type,
     no_resources,
     bad_message,
+    out_of_range,
+    io,
+    unexpected,
     _,
 };
 
@@ -60,10 +72,21 @@ pub const DirRead = extern struct {
         header: ReplyHeader,
         next_key: u64,
     };
+
+    pub const Entry = extern struct {
+        entry_len: u16,
+        name_len: u8,
+        kind: FileKind,
+    };
 };
 
-pub const DirEntry = extern struct {
-    entry_len: u16,
-    name_len: u8,
-    kind: FileKind,
+pub const BdRead = extern struct {
+    request: Request = .bd_read,
+    reserved: [6]u8 = @splat(0),
+    vmo_offset: u64,
+
+    pub const Extent = extern struct {
+        first_block: u64,
+        block_count: u64,
+    };
 };

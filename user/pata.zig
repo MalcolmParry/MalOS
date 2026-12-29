@@ -65,6 +65,7 @@ pub fn main() !void {
         .vtable = &.{
             .dir_traverse = &dirTraverse,
             .dir_read = &dirRead,
+            .bd_read = &bdRead,
         },
     });
 
@@ -102,6 +103,99 @@ fn dirRead(_: *lib.FileServer, slot: u32, key: u64, name_buffer: []u8) !lib.File
         .name_len = 1,
         .kind = .block_device,
     };
+}
+
+fn bdRead(_: *lib.FileServer, slot: u32, vmo: lib.Handle, vmo_offset: u64, extents: []const abi.fs.BdRead.Extent) !void {
+    if (slots[slot] != .bd) return error.WrongType;
+    const bd = slots[slot].bd;
+
+    if (!drive_available.isSet(bd.id)) return error.Io;
+    const drive = drives[bd.id];
+    const cmd_base = drive.desc.channel.cmd_base;
+    const ctrl_port = drive.desc.channel.ctrl_port;
+
+    var buffer: [256]u16 align(512) = undefined;
+    var cur_vmo_offset: u64 = vmo_offset;
+
+    // prefault the buffer bc if rep insw faults,
+    // the read word will be discarded, and when
+    // the fault returns, it will read the next word
+    // so the first one is lost
+    @as(*volatile u16, &buffer[0]).* = 0;
+
+    outb(cmd_base + 6, if (drive.desc.master) 0x40 else 0x50);
+    wait400Ns(ctrl_port);
+    var observed = poll(cmd_base, .{ .bsy = true }, .{}, std.time.ns_per_s) orelse {
+        drive_available.unset(bd.id);
+        return error.Io;
+    };
+
+    if (observed.err or observed.df) {
+        drive_available.unset(bd.id);
+        return error.Io;
+    }
+
+    for (extents) |extent| {
+        var first_sector = std.math.add(u64, bd.first_sector, extent.first_block) catch return error.OutOfRange;
+        const last_sector = std.math.add(u64, first_sector, extent.block_count) catch return error.OutOfRange;
+        if (last_sector > bd.first_sector + bd.sector_count) return error.OutOfRange;
+
+        var remaining = extent.block_count;
+        while (remaining != 0) {
+            const sector_count: usize = @min(remaining, 1 << 16);
+            const io_sector_count: u16 = if (sector_count == 1 << 16) 0 else @intCast(sector_count);
+
+            outb(cmd_base + 2, @truncate(io_sector_count >> 8));
+            outb(cmd_base + 3, @truncate(first_sector >> 24));
+            outb(cmd_base + 4, @truncate(first_sector >> 32));
+            outb(cmd_base + 5, @truncate(first_sector >> 40));
+
+            outb(cmd_base + 2, @truncate(io_sector_count));
+            outb(cmd_base + 3, @truncate(first_sector));
+            outb(cmd_base + 4, @truncate(first_sector >> 8));
+            outb(cmd_base + 5, @truncate(first_sector >> 16));
+
+            outb(cmd_base + 7, 0x24);
+            wait400Ns(ctrl_port);
+
+            var maybe_err: ?error{ OutOfRange, NoResources, Unexpected, Io } = null;
+
+            for (0..sector_count) |_| {
+                observed = poll(cmd_base, .{ .bsy = true }, .{ .drq = true, .err = true }, std.time.ns_per_s) orelse {
+                    drive_available.unset(bd.id);
+                    return error.Io;
+                };
+
+                if (observed.err or observed.df) {
+                    drive_available.unset(bd.id);
+                    return error.Io;
+                }
+
+                repInsw(cmd_base, &buffer);
+
+                if (maybe_err != null) continue;
+                lib.syscall.vmoWrite(vmo, cur_vmo_offset, std.mem.asBytes(&buffer)) catch |err| switch (err) {
+                    error.OutOfRange => maybe_err = error.OutOfRange,
+                    error.OutOfMemory => maybe_err = error.NoResources,
+                    error.Fault,
+                    error.BadHandle,
+                    error.BadHandleKind,
+                    error.NoRight,
+                    error.Unexpected,
+                    => maybe_err = error.Unexpected,
+                };
+
+                cur_vmo_offset = std.math.add(u64, cur_vmo_offset, 512) catch {
+                    maybe_err = error.OutOfRange;
+                    continue;
+                };
+            }
+
+            if (maybe_err) |err| return err;
+            remaining -|= (1 << 16);
+            first_sector += (1 << 16);
+        }
+    }
 }
 
 const Slot = union(enum) {
@@ -206,9 +300,9 @@ fn wait400Ns(ctrl_port: u16) void {
     for (0..4) |_| _ = in(u8, ctrl_port);
 }
 
-fn poll(cmd_base: u16, clear: Status, set: Status, timeout_ns: u64) ?Status {
-    const clear_i: u8 = @bitCast(clear);
-    const set_i: u8 = @bitCast(set);
+fn poll(cmd_base: u16, all_clear: Status, any_set: Status, timeout_ns: u64) ?Status {
+    const clear_i: u8 = @bitCast(all_clear);
+    const set_i: u8 = @bitCast(any_set);
 
     const deadline = lib.syscall.getBootNs() + timeout_ns;
     while (true) {

@@ -101,8 +101,8 @@ pub fn main() !void {
                         }, .native) catch unreachable;
 
                         const name = "com1";
-                        writer.writeStruct(abi.fs.DirEntry{
-                            .entry_len = @intCast(std.mem.Alignment.@"8".forward(@sizeOf(abi.fs.DirEntry) + name.len)),
+                        writer.writeStruct(abi.fs.DirRead.Entry{
+                            .entry_len = @intCast(std.mem.Alignment.@"8".forward(@sizeOf(abi.fs.DirRead.Entry) + name.len)),
                             .name_len = name.len,
                             .kind = .tty,
                         }, .native) catch unreachable;

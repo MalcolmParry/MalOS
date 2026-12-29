@@ -53,6 +53,8 @@ pub fn dirTraverse(file: File, path: []const u8) !File {
     };
 
     if (reply_size < @sizeOf(abi.fs.ReplyHeader)) return error.BadMessage;
+    if (reply.header.request != .dir_traverse) return error.BadMessage;
+
     return switch (reply.header.result) {
         .success => {
             if (reply_size != @sizeOf(abi.fs.DirTraverse.Reply)) return error.BadMessage;
@@ -67,7 +69,8 @@ pub fn dirTraverse(file: File, path: []const u8) !File {
         .not_found => error.NotFound,
         .wrong_type => error.WrongType,
         .no_resources => error.NoResources,
-        .bad_message, _ => error.Unexpected,
+        .io => error.Io,
+        else => error.Unexpected,
     };
 }
 
@@ -90,19 +93,19 @@ pub const DirReader = struct {
     pub fn next(r: *DirReader) !?Entry {
         if (r.msg_size == 0) try r.fillBuffer(abi.fs.DirRead.start_key);
 
-        if (r.offset + @sizeOf(abi.fs.DirEntry) > r.msg_size) {
+        if (r.offset + @sizeOf(abi.fs.DirRead.Entry) > r.msg_size) {
             const reply: *const abi.fs.DirRead.Reply = @ptrCast(&r.buffer);
             if (reply.next_key == abi.fs.DirRead.end_key) return null;
             try r.fillBuffer(reply.next_key);
         }
 
-        if (r.offset + @sizeOf(abi.fs.DirEntry) > r.msg_size) return error.BadMessage;
-        const entry: *const abi.fs.DirEntry = @ptrCast(@alignCast(&r.buffer[r.offset]));
+        if (r.offset + @sizeOf(abi.fs.DirRead.Entry) > r.msg_size) return error.BadMessage;
+        const entry: *const abi.fs.DirRead.Entry = @ptrCast(@alignCast(&r.buffer[r.offset]));
 
         if (r.offset + entry.entry_len > r.msg_size) return error.BadMessage;
-        if (@as(usize, entry.name_len) + @sizeOf(abi.fs.DirEntry) > entry.entry_len) return error.BadMessage;
+        if (@as(usize, entry.name_len) + @sizeOf(abi.fs.DirRead.Entry) > entry.entry_len) return error.BadMessage;
         if (entry.entry_len % 8 != 0) return error.BadMessage;
-        const name = r.buffer[r.offset + @sizeOf(abi.fs.DirEntry) ..][0..entry.name_len];
+        const name = r.buffer[r.offset + @sizeOf(abi.fs.DirRead.Entry) ..][0..entry.name_len];
 
         r.offset += entry.entry_len;
         return .{ .kind = entry.kind, .name = name };
@@ -118,12 +121,94 @@ pub const DirReader = struct {
         if (r.msg_size < @sizeOf(abi.fs.ReplyHeader)) return error.BadMessage;
 
         const header: *const abi.fs.ReplyHeader = @ptrCast(&r.buffer);
+        if (header.request != .dir_read) return error.BadMessage;
+
         return switch (header.result) {
             .success => {
                 if (r.msg_size < @sizeOf(abi.fs.DirRead.Reply)) return error.BadMessage;
                 r.offset = @sizeOf(abi.fs.DirRead.Reply);
             },
             .not_supported => error.NotSupported,
+            .io => error.Io,
+            else => error.Unexpected,
+        };
+    }
+};
+
+pub const BdReadRequest = struct {
+    buffer: [abi.syscall.max_channel_msg_bytes]u8 align(8),
+    extent_count: usize,
+
+    const max_extents = (abi.syscall.max_channel_msg_bytes - @sizeOf(abi.fs.BdRead)) / @sizeOf(abi.fs.BdRead.Extent);
+    pub fn init(request: *BdReadRequest, vmo_offset: u64) void {
+        const bd_read: *abi.fs.BdRead = @ptrCast(&request.buffer);
+        bd_read.* = .{
+            .vmo_offset = vmo_offset,
+        };
+
+        request.extent_count = 0;
+    }
+
+    fn extentBuffer(request: *BdReadRequest) []abi.fs.BdRead.Extent {
+        const extent_bytes = request.buffer[@sizeOf(abi.fs.BdRead)..];
+        return @as([*]abi.fs.BdRead.Extent, @ptrCast(extent_bytes.ptr))[0..max_extents];
+    }
+
+    pub fn addExtent(request: *BdReadRequest, extent: abi.fs.BdRead.Extent) !void {
+        if (extent.block_count == 0) return;
+
+        const extents = request.extentBuffer();
+        const maybe_last = if (request.extent_count != 0) &extents[request.extent_count - 1] else null;
+
+        if (maybe_last) |last| {
+            if (last.first_block + last.block_count == extent.first_block) {
+                last.block_count += extent.block_count;
+                return;
+            }
+        }
+
+        if (request.extent_count >= max_extents) return error.IsFull;
+        extents[request.extent_count] = extent;
+        request.extent_count += 1;
+    }
+
+    pub fn send(request: *BdReadRequest, bd: File, vmo: Handle) !void {
+        if (bd.kind != .block_device) return error.WrongType;
+        if (request.extent_count == 0) return;
+
+        const msg_size = @sizeOf(abi.fs.BdRead) + request.extent_count * @sizeOf(abi.fs.BdRead.Extent);
+        syscall.channelSend(bd.control_channel, request.buffer[0..msg_size], &.{.{
+            .handle = vmo,
+            .rights = .{ .write = true },
+            .op = .duplicate,
+        }}) catch |err| return switch (err) {
+            error.BadHandle, error.BadHandleKind, error.TooBig, error.Fault, error.NoRight => unreachable,
+            error.OutOfMemory, error.PeerClosed, error.Unexpected => |x| x,
+        };
+
+        _ = syscall.objectWait(bd.control_channel, .{ .readable = true, .peer_closed = true }, .never) catch unreachable;
+
+        var reply: abi.fs.ReplyHeader = undefined;
+        var reply_size: usize = undefined;
+        var reply_handle_count: usize = undefined;
+        syscall.channelReceive(bd.control_channel, std.mem.asBytes(&reply), &.{}, &reply_size, &reply_handle_count) catch |err| return switch (err) {
+            error.BadHandle, error.BadHandleKind, error.Fault, error.NoRight => unreachable,
+            error.TooBig => error.BadMessage,
+            // TODO: make this syscall return peer closed instead of translating here
+            error.IsEmpty => error.PeerClosed,
+            error.OutOfMemory, error.TooManyHandles, error.Unexpected => |x| x,
+        };
+
+        if (reply_size != @sizeOf(abi.fs.ReplyHeader)) return error.BadMessage;
+        if (reply.request != .bd_read) return error.BadMessage;
+
+        return switch (reply.result) {
+            .success => {},
+            .not_supported => error.NotSupported,
+            .wrong_type => error.WrongType,
+            .no_resources => error.NoResources,
+            .io => error.Io,
+            .out_of_range => error.OutOfRange,
             else => error.Unexpected,
         };
     }

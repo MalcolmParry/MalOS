@@ -54,6 +54,7 @@ pub const HostInfo = struct {
 
 pub const DirTraverseError = error{ NotSupported, WrongType, NotFound };
 pub const DirReadError = error{ WrongType, NotSupported, End, TooBig };
+pub const BdReadError = error{ WrongType, Io, OutOfRange, NoResources, Unexpected };
 
 pub const DirEntry = struct {
     next_key: u64,
@@ -64,6 +65,8 @@ pub const DirEntry = struct {
 pub const VTable = struct {
     dir_traverse: *const fn (*Server, parent_slot: u32, child_slot: u32, path: []const u8) DirTraverseError!fs.FileKind,
     dir_read: *const fn (*Server, slot: u32, key: u64, name_buffer: []u8) DirReadError!DirEntry,
+
+    bd_read: ?*const fn (*Server, slot: u32, vmo: Handle, vmo_offset: u64, extents: []const fs.BdRead.Extent) BdReadError!void = null,
 };
 
 pub fn host(info: HostInfo) !void {
@@ -128,6 +131,10 @@ pub fn host(info: HostInfo) !void {
                     .result = switch (x) {
                         error.NotSupported => .not_supported,
                         error.WrongType => .wrong_type,
+                        error.OutOfRange => .out_of_range,
+                        error.Unexpected => .unexpected,
+                        error.NoResources => .no_resources,
+                        error.Io => .io,
                     },
                     .request = request.*,
                 };
@@ -222,10 +229,10 @@ fn handleMessage(server: *Server, request: fs.Request, msg: []align(16) const u8
 
             var next_key = dir_read.key;
             while (next_key != fs.DirRead.end_key) {
-                if (writer.unusedCapacityLen() < @sizeOf(fs.DirEntry)) break;
-                const abi_entry: *fs.DirEntry = @ptrCast(@alignCast(&reply_buffer[writer.end]));
+                if (writer.unusedCapacityLen() < @sizeOf(fs.DirRead.Entry)) break;
+                const abi_entry: *fs.DirRead.Entry = @ptrCast(@alignCast(&reply_buffer[writer.end]));
 
-                const name_buffer = writer.unusedCapacitySlice()[@sizeOf(fs.DirEntry)..];
+                const name_buffer = writer.unusedCapacitySlice()[@sizeOf(fs.DirRead.Entry)..];
                 const entry = server.vtable.dir_read(server, key.slot, next_key, name_buffer) catch |err| switch (err) {
                     error.End => {
                         next_key = fs.DirRead.end_key;
@@ -237,7 +244,7 @@ fn handleMessage(server: *Server, request: fs.Request, msg: []align(16) const u8
 
                 next_key = entry.next_key;
                 const entry_align = std.mem.Alignment.@"8";
-                const unaligned_len = @as(usize, @sizeOf(fs.DirEntry)) + entry.name_len;
+                const unaligned_len = @as(usize, @sizeOf(fs.DirRead.Entry)) + entry.name_len;
                 const entry_len = entry_align.forward(unaligned_len);
 
                 abi_entry.* = .{
@@ -257,6 +264,27 @@ fn handleMessage(server: *Server, request: fs.Request, msg: []align(16) const u8
             };
 
             syscall.channelSend(handle, writer.buffered(), &.{}) catch return error.CloseConnection;
+        },
+        .bd_read => {
+            const func = server.vtable.bd_read orelse return error.NotSupported;
+
+            if (msg.len < @sizeOf(fs.BdRead)) return error.CloseConnection;
+            const bd_read: *const fs.BdRead = @ptrCast(msg.ptr);
+
+            if (handles.len != 1) return error.CloseConnection;
+            const vmo_recv = handles[0];
+            if (vmo_recv.kind != .vmo or !vmo_recv.rights.hasAll(.{ .write = true })) return error.CloseConnection;
+            const vmo = vmo_recv.handle;
+
+            const extent_bytes = msg[@sizeOf(fs.BdRead)..];
+            if (extent_bytes.len % @sizeOf(fs.BdRead.Extent) != 0) return error.CloseConnection;
+            const extent_count = extent_bytes.len / @sizeOf(fs.BdRead.Extent);
+            const extents = @as([*]const fs.BdRead.Extent, @ptrCast(@alignCast(extent_bytes.ptr)))[0..extent_count];
+
+            try func(server, key.slot, vmo, bd_read.vmo_offset, extents);
+
+            const reply: fs.ReplyHeader = .{ .result = .success, .request = .bd_read };
+            syscall.channelSend(handle, std.mem.asBytes(&reply), &.{}) catch return error.CloseConnection;
         },
         else => return error.NotSupported,
     }

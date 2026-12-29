@@ -36,7 +36,8 @@ arch_specific: arch.cpu.PerTask,
 
 pub const State = union(enum) {
     initial,
-    /// deinited but still has refs
+    /// either waiting to be reaped
+    /// or already reaped but still has refs
     dead,
 
     ready,

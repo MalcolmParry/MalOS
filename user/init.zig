@@ -63,6 +63,35 @@ pub fn main() !void {
 
             const bd = try dir.dirTraverse(entry.name);
             defer bd.close();
+
+            const vmo = try lib.syscall.vmoCreate(1024);
+            defer lib.syscall.handleClose(vmo);
+
+            var bd_reader: lib.File.BdReadRequest = undefined;
+            bd_reader.init(0);
+            bd_reader.addExtent(.{ .first_block = 2048 + 2, .block_count = 2 }) catch unreachable;
+            try bd_reader.send(bd, vmo);
+
+            const map = try lib.syscall.vmarMap(lib.vmar, 0, vmo, 0, 1024, .{});
+            defer lib.syscall.vmarUnmap(lib.vmar, map) catch @panic("unmap failed");
+
+            var buffer: [4096]u8 = undefined;
+            var writer: std.Io.Writer = .fixed(&buffer);
+            var offset: usize = 0;
+            for (0..64) |_| {
+                writer.print("\n", .{}) catch unreachable;
+
+                for (0..8) |_| {
+                    for (0..2) |_| {
+                        writer.print("{x:0>2}", .{map[offset]}) catch unreachable;
+                        offset += 1;
+                    }
+
+                    writer.print(" ", .{}) catch unreachable;
+                }
+            }
+
+            std.log.info("ext2 superblock:{s}", .{writer.buffered()});
         }
     }
 
