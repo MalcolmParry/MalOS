@@ -895,10 +895,14 @@ fn sleepUntil(args: [7]usize, _: *[3]usize) !void {
     const deadline: abi.Deadline = @bitCast(args[1]);
     const resolved = deadline.resolve(arch.time.getBootNs());
 
+    if (resolved == .no_wait) return;
+    const l = scheduler.lock.lock();
+    defer if (l.int_enable) arch.interrupt.enable();
+
     switch (resolved) {
-        .no_wait => return,
-        .never => scheduler.schedule(.blocked),
-        .until_ns => |ns| scheduler.schedule(.{ .sleeping = .{ .until_ns = ns } }),
+        .no_wait => unreachable,
+        .never => scheduler.blockLocked(),
+        .until_ns => |ns| scheduler.sleepUntilLocked(ns),
     }
 }
 

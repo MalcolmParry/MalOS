@@ -490,7 +490,7 @@ pub fn enablePreemption() void {
 
     if (int and pc.thread.preempt_disable_count == 0 and pc.thread.should_preempt) {
         pc.thread.should_preempt = false;
-        scheduler.schedule(.ready);
+        scheduler.yield();
     }
 
     if (int) arch.interrupt.enable();

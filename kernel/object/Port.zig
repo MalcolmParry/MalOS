@@ -211,12 +211,11 @@ pub fn waitLocked(port: *Port, handle: abi.syscall.Handle, deadline: abi.syscall
     scheduler.lock.lockNoPreserveInt();
     port.lock.unlockNoPreserveInt();
 
-    const context_switch = scheduler.scheduleLockHeld(switch (deadline) {
-        .never => .blocked,
-        .until_ns => |ns| .{ .sleeping = .{ .until_ns = ns } },
+    switch (deadline) {
+        .never => scheduler.blockLocked(),
+        .until_ns => |ns| scheduler.sleepUntilLocked(ns),
         .no_wait => unreachable,
-    });
-    if (!context_switch) scheduler.lock.unlockNoPreserveInt();
+    }
 
     port.lock.lockNoPreserveInt();
     switch (waiter.status) {

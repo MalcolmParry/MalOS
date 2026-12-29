@@ -15,10 +15,6 @@ const assert = std.debug.assert;
 obj: Object,
 /// owned by scheduler lock
 state: State,
-/// owned by scheduler lock
-prev: ?*Thread,
-/// owned by scheduler lock
-next: ?*Thread,
 
 /// null if this is kernel thread
 proc: ?*Process,
@@ -36,17 +32,21 @@ arch_specific: arch.cpu.PerTask,
 
 pub const State = union(enum) {
     initial,
-    /// either waiting to be reaped
-    /// or already reaped but still has refs
+    /// waiting to be reaped
+    dying: std.DoublyLinkedList.Node,
+    /// reaped but still has refs
     dead,
 
-    ready,
     running,
+    ready: std.DoublyLinkedList.Node,
+    sleeping: Sleeping,
     blocked,
-    sleeping: struct {
+
+    pub const Sleeping = struct {
         /// uses arch.time.getBootNs
         until_ns: u64,
-    },
+        node: std.DoublyLinkedList.Node,
+    };
 };
 
 pub const CpuLocal = struct {
@@ -72,8 +72,6 @@ pub fn create(maybe_proc: ?*Process) !*Thread {
             .signals = .{},
         },
         .state = .initial,
-        .prev = null,
-        .next = null,
 
         .proc = maybe_proc,
         .prev_sibling = null,
@@ -114,8 +112,7 @@ pub fn startLocked(thread: *Thread, state: *align(1) const arch.cpu.State) !void
     try thread.maybeAllocStackLocked();
 
     assert(thread.cpu_state == null);
-    assert(thread.prev == null);
-    assert(thread.next == null);
+    assert(thread.state == .initial);
     if (thread.proc) |proc| try proc.linkLiveThread(thread);
 
     const stack = thread.stack.?;
@@ -124,9 +121,8 @@ pub fn startLocked(thread: *Thread, state: *align(1) const arch.cpu.State) !void
     pushed_state.* = state.*;
     thread.cpu_state = pushed_state;
 
-    // running threads hold a ref on themselves
+    // live threads hold a ref on themselves
     thread.obj.acquire();
-    thread.state = .ready;
     scheduler.linkReady(thread);
     scheduler.rescheduleFirstIdle();
 }
@@ -150,11 +146,7 @@ pub fn startWrapped(thread: *Thread, func: anytype, args: std.meta.ArgsTuple(@Ty
     try thread.startLocked(&state);
 }
 
-pub fn exitCurrent() noreturn {
-    Thread.current().obj.updateSignals(.{ .terminated = true }, .{});
-    scheduler.schedule(.dead);
-    unreachable;
-}
+pub const exitCurrent = scheduler.exit;
 
 const ThreadFn = fn (arg: usize) callconv(arch.cpu.thread_callconv) noreturn;
 pub fn spawnRaw(func: *const ThreadFn, arg: usize) !*Thread {

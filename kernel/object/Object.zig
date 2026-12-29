@@ -221,14 +221,11 @@ pub fn waitForSignalsLocked(obj: *Object, handle: abi.syscall.Handle, expected: 
     scheduler.lock.lockNoPreserveInt();
     obj.signal_lock.unlockNoPreserveInt();
 
-    const next_state: Thread.State = switch (deadline) {
-        .never => .blocked,
-        .until_ns => |ns| .{ .sleeping = .{ .until_ns = ns } },
+    switch (deadline) {
+        .never => scheduler.blockLocked(),
+        .until_ns => |ns| scheduler.sleepUntilLocked(ns),
         .no_wait => unreachable,
-    };
-
-    const context_switch = scheduler.scheduleLockHeld(next_state);
-    if (!context_switch) scheduler.lock.unlockNoPreserveInt();
+    }
 
     obj.signal_lock.lockNoPreserveInt();
     defer obj.signal_lock.unlockNoPreserveInt();
